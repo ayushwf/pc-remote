@@ -1,0 +1,50 @@
+# Builds the Windows installer (agent/release/PC-Remote-Setup-<version>.exe) on a GitHub-hosted
+# Windows runner, after lint, type checks and all tests pass. Download it from the run's
+# "Artifacts" section.
+#
+# Run it from the Actions tab ("Run workflow") and enter your server's https:// address, which
+# becomes the app's default server. Optional code signing: add the repository secrets
+# WINDOWS_CSC_LINK (base64 of a .pfx certificate) and WINDOWS_CSC_KEY_PASSWORD.
+name: Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: Default server address in the app (https://...)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Build the installer
+        run: npm run agent:dist:win
+        env:
+          PCREMOTE_SERVER_URL: ${{ inputs.server_url }}
+          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PC-Remote-Setup
+          path: agent/release/PC-Remote-Setup-*.exe
+          if-no-files-found: error

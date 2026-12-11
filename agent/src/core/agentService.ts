@@ -1,0 +1,536 @@
+/**
+ * The agent's brain, independent of Electron: sign-in and device registration, the server
+ * connection, command execution and local state. The Electron app and the simulated agent
+ * used by the end-to-end test both drive this class.
+ */
+import os from 'node:os';
+import {
+  type AgentCommandResult,
+  COMMAND_META,
+  deviceNameSchema,
+  emailSchema,
+  firstIssueMessage,
+  type PairingCodeResponse,
+  parseCommandRequest,
+  passwordSchema,
+  type Platform,
+} from '@pc-remote/shared';
+import type { ActivityEntry, AgentPhase, AgentSnapshot } from '../contract.ts';
+import { AgentApi, ApiError, type FetchLike, type UserSession } from './api.ts';
+import { agentSocketUrl, normaliseServerUrl } from './buildInfo.ts';
+import { AgentConnection, type AgentConnectionOptions, type CommandMessage, type ConnectionState } from './connection.ts';
+import type { CredentialStore, StoredCredentials } from './credentials.ts';
+import { CommandExecutor, describeError, type ExecutionOutcome } from './executor.ts';
+import { createDriver, type DriverOptions, type PlatformDriver } from './platform/index.ts';
+import { createExec } from './runner.ts';
+import { SystemInfo } from './systemInfo.ts';
+import type { AgentUi, Logger, ProcessRunner } from './types.ts';
+
+export type { ActivityEntry, AgentPhase, AgentSnapshot } from '../contract.ts';
+
+export interface AgentServiceOptions {
+  platform: Platform;
+  agentVersion: string;
+  dryRun: boolean;
+  dryRunNote?: string | null;
+  serverUrl: string;
+  credentials: CredentialStore;
+  ui: AgentUi;
+  logger: Logger;
+  runner: ProcessRunner;
+  paused?: boolean;
+  hostname?: string;
+  osVersion?: string;
+  fetchImpl?: FetchLike;
+  driverOptions?: DriverOptions;
+  noticeSeconds?: number;
+  onPausedChange?: (paused: boolean) => void;
+  onPaired?: (name: string) => void;
+  connectionOptions?: Partial<Pick<AgentConnectionOptions, 'backoff' | 'livenessTimeoutMs' | 'replacedDelayMs'>>;
+}
+
+export interface AuthInput {
+  mode: 'login' | 'signup';
+  email: string;
+  password: string;
+  confirmPassword?: string;
+}
+
+/** Commands must not run if they arrive this long after their expiry (allows for clock skew). */
+const LATE_TOLERANCE_MS = 10 * 60_000;
+const ACTIVITY_LIMIT = 50;
+
+export function isInsecureServerUrl(serverUrl: string): boolean {
+  try {
+    const url = new URL(serverUrl);
+    if (url.protocol !== 'http:') return false;
+    return !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && !url.hostname.endsWith('.localhost');
+  } catch {
+    return false;
+  }
+}
+
+export function suggestedDeviceName(hostname: string): string {
+  const parsed = deviceNameSchema.safeParse(hostname.slice(0, 64));
+  return parsed.success ? parsed.data : 'My PC';
+}
+
+function summarize(result: AgentCommandResult | undefined): string {
+  if (!result) return 'Done.';
+  switch (result.kind) {
+    case 'screenshot':
+      return `Screenshot sent (${result.width}×${result.height}).`;
+    case 'status':
+      return 'System status sent.';
+    default:
+      return result.message;
+  }
+}
+
+export class AgentService {
+  private phase: AgentPhase = 'loading';
+  private serverUrl: string;
+  private webUrl: string | null = null;
+  private pending: { session: UserSession; email: string } | null = null;
+  private credentials: StoredCredentials | null = null;
+  private deviceName: string | null = null;
+  private paired = false;
+  private paused: boolean;
+  private connection: AgentConnection | null = null;
+  private connectionState: ConnectionState = 'stopped';
+  private connectionDetail: string | null = null;
+  private notice: string | null = null;
+  private activity: ActivityEntry[] = [];
+  private activityId = 0;
+  private readonly listeners = new Set<(snapshot: AgentSnapshot) => void>();
+  private readonly hostname: string;
+  readonly driver: PlatformDriver;
+  readonly systemInfo: SystemInfo;
+  readonly executor: CommandExecutor;
+
+  constructor(private readonly options: AgentServiceOptions) {
+    this.serverUrl = options.serverUrl;
+    this.paused = options.paused ?? false;
+    this.hostname = options.hostname ?? os.hostname();
+    const exec = createExec({ runner: options.runner, dryRun: options.dryRun, logger: options.logger });
+    this.driver = createDriver(options.platform, exec, options.driverOptions);
+    this.systemInfo = new SystemInfo({
+      platform: options.platform,
+      agentVersion: options.agentVersion,
+      dryRun: options.dryRun,
+      battery: () => this.driver.battery(),
+    });
+    this.executor = new CommandExecutor({
+      driver: this.driver,
+      ui: options.ui,
+      logger: options.logger,
+      dryRun: options.dryRun,
+      isPaused: () => this.paused,
+      systemStatus: () => this.systemInfo.status(),
+      ...(options.noticeSeconds !== undefined ? { noticeSeconds: options.noticeSeconds } : {}),
+      onScheduleChange: () => this.emit(),
+    });
+  }
+
+  // ----- state ---------------------------------------------------------------
+
+  subscribe(listener: (snapshot: AgentSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  snapshot(): AgentSnapshot {
+    return {
+      phase: this.phase,
+      serverUrl: this.serverUrl,
+      insecureServer: isInsecureServerUrl(this.serverUrl),
+      webUrl: this.webUrl,
+      email: this.credentials?.email ?? this.pending?.email ?? null,
+      deviceId: this.credentials?.deviceId ?? null,
+      deviceName: this.deviceName,
+      suggestedName: suggestedDeviceName(this.hostname),
+      paired: this.paired,
+      connection: this.connectionState,
+      connectionDetail: this.connectionDetail,
+      paused: this.paused,
+      dryRun: this.options.dryRun,
+      dryRunNote: this.options.dryRunNote ?? null,
+      scheduledShutdownAt: this.executor.scheduledShutdown?.executeAt ?? null,
+      pendingNotice: this.executor.pendingNotice,
+      credentialsPersisted: this.options.credentials.persistent,
+      notice: this.notice,
+      activity: [...this.activity],
+      version: this.options.agentVersion,
+      platform: this.options.platform,
+    };
+  }
+
+  private emit(): void {
+    const snapshot = this.snapshot();
+    for (const listener of this.listeners) listener(snapshot);
+  }
+
+  private api(serverUrl = this.serverUrl): AgentApi {
+    return new AgentApi(serverUrl, this.options.fetchImpl, 15_000, `PCRemoteAgent/${this.options.agentVersion}`);
+  }
+
+  // ----- lifecycle -----------------------------------------------------------
+
+  async init(): Promise<void> {
+    let stored: StoredCredentials | null = null;
+    try {
+      stored = await this.options.credentials.load();
+    } catch (err) {
+      this.options.logger.warn(`Could not read saved credentials: ${describeError(err)}`);
+    }
+    if (stored) {
+      this.credentials = stored;
+      this.serverUrl = stored.serverUrl;
+      this.phase = 'ready';
+      this.startConnection();
+      void this.loadWebUrl();
+    } else {
+      this.phase = 'signed_out';
+    }
+    this.emit();
+  }
+
+  async dispose(): Promise<void> {
+    this.stopConnection();
+    this.executor.dispose();
+    await this.discardPending();
+    this.listeners.clear();
+  }
+
+  // ----- sign in & registration ---------------------------------------------
+
+  async authenticate(input: AuthInput): Promise<void> {
+    if (this.phase === 'ready') throw new Error('This PC is already signed in.');
+    const email = emailSchema.safeParse(input.email);
+    if (!email.success) throw new Error(firstIssueMessage(email.error));
+    if (input.mode === 'signup') {
+      const password = passwordSchema.safeParse(input.password);
+      if (!password.success) throw new Error(firstIssueMessage(password.error));
+      if (input.password !== input.confirmPassword) throw new Error('The passwords do not match.');
+    } else if (!input.password) {
+      throw new Error('Enter your password.');
+    }
+    const api = this.api();
+    const session =
+      input.mode === 'signup' ? await api.signup(email.data, input.password) : await api.login(email.data, input.password);
+    await this.discardPending();
+    this.pending = { session, email: email.data };
+    this.phase = 'naming';
+    this.notice = null;
+    this.emit();
+  }
+
+  /** Leaves the "name this PC" step and ends the temporary user session. */
+  async cancelAuthentication(): Promise<void> {
+    await this.discardPending();
+    if (this.phase === 'naming') this.phase = 'signed_out';
+    this.emit();
+  }
+
+  async register(nameInput: string): Promise<void> {
+    const pending = this.pending;
+    if (this.phase !== 'naming' || !pending) throw new Error('Sign in first.');
+    const name = deviceNameSchema.safeParse(nameInput);
+    if (!name.success) throw new Error(firstIssueMessage(name.error));
+    const api = this.api();
+    const body = {
+      name: name.data,
+      platform: this.options.platform,
+      hostname: this.hostname.slice(0, 255) || 'unknown',
+      osVersion: (this.options.osVersion ?? os.release()).slice(0, 200),
+      agentVersion: this.options.agentVersion,
+    };
+    let result;
+    try {
+      result = await api.registerDevice(pending.session.auth.accessToken, body);
+    } catch (err) {
+      // The access token is short-lived; refresh it once if the user took a while to choose a name.
+      if (!(err instanceof ApiError && err.status === 401 && pending.session.refreshToken)) throw err;
+      const refreshed = await api.refresh(pending.session.refreshToken);
+      pending.session = { auth: refreshed.auth, refreshToken: refreshed.refreshToken ?? pending.session.refreshToken };
+      result = await api.registerDevice(pending.session.auth.accessToken, body);
+    }
+    const credentials: StoredCredentials = {
+      version: 1,
+      serverUrl: this.serverUrl,
+      deviceId: result.deviceId,
+      deviceToken: result.deviceToken,
+      email: pending.email,
+    };
+    await this.options.credentials.save(credentials);
+    this.credentials = credentials;
+    this.deviceName = result.name;
+    this.paired = false;
+    // The agent only needed the user session to register; from now on it uses its device token.
+    await this.discardPending();
+    this.phase = 'ready';
+    this.options.logger.info('This PC is registered with the server', { deviceId: result.deviceId });
+    this.startConnection();
+    void this.loadWebUrl();
+    this.emit();
+  }
+
+  async createPairingCode(): Promise<PairingCodeResponse> {
+    const credentials = this.requireCredentials();
+    try {
+      const code = await this.api().createPairingCode(credentials.deviceToken);
+      if (this.webUrl !== code.webUrl) {
+        this.webUrl = code.webUrl;
+        this.emit();
+      }
+      return code;
+    } catch (err) {
+      await this.checkRejected(err);
+      throw err;
+    }
+  }
+
+  async rename(nameInput: string): Promise<void> {
+    const credentials = this.requireCredentials();
+    const name = deviceNameSchema.safeParse(nameInput);
+    if (!name.success) throw new Error(firstIssueMessage(name.error));
+    try {
+      const self = await this.api().rename(credentials.deviceToken, name.data);
+      this.deviceName = self.name;
+      this.emit();
+    } catch (err) {
+      await this.checkRejected(err);
+      throw err;
+    }
+  }
+
+  /** Removes this PC from the account (server revokes the token) and forgets the credentials. */
+  async signOut(): Promise<{ warning: string | null }> {
+    const credentials = this.credentials;
+    let warning: string | null = null;
+    this.stopConnection();
+    this.executor.cancelPending('This PC was signed out of PC Remote.');
+    if (credentials) {
+      try {
+        await this.api(credentials.serverUrl).revoke(credentials.deviceToken);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 401)) {
+          warning =
+            'The server could not be reached, so this PC may still be listed on your phone. You can remove it there under Settings → Unpair.';
+        }
+      }
+    }
+    await this.options.credentials.clear();
+    this.resetToSignedOut(null);
+    return { warning };
+  }
+
+  setServerUrl(value: string): string {
+    if (this.phase === 'ready') throw new Error('Sign out before changing the server address.');
+    const url = normaliseServerUrl(value);
+    if (!url) throw new Error('Enter a valid server address starting with http:// or https://');
+    this.serverUrl = url;
+    this.webUrl = null;
+    void this.discardPending();
+    this.phase = 'signed_out';
+    this.emit();
+    return url;
+  }
+
+  // ----- local controls -----------------------------------------------------
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused && this.executor.cancelPending('Remote control was paused on the PC.')) {
+      this.options.logger.info('Cancelled a pending power action because remote control was paused');
+    }
+    this.options.logger.info(paused ? 'Remote control paused' : 'Remote control resumed');
+    this.options.onPausedChange?.(paused);
+    this.connection?.sendHeartbeatNow();
+    this.emit();
+  }
+
+  /** Tray/window "Cancel scheduled shutdown". */
+  async cancelScheduledShutdown(): Promise<boolean> {
+    const cancelled = this.executor.cancelPending('Cancelled on the PC.');
+    try {
+      await this.driver.abortOsShutdown();
+    } catch {
+      // best effort
+    }
+    if (cancelled) this.addActivity('Cancel shutdown', true, 'Cancelled on the PC.');
+    this.emit();
+    return cancelled;
+  }
+
+  reconnectNow(): void {
+    this.connection?.reconnectNow();
+  }
+
+  clearNotice(): void {
+    this.notice = null;
+    this.emit();
+  }
+
+  // ----- internals ------------------------------------------------------------
+
+  private requireCredentials(): StoredCredentials {
+    if (!this.credentials || this.phase !== 'ready') throw new Error('This PC is not signed in.');
+    return this.credentials;
+  }
+
+  private async loadWebUrl(): Promise<void> {
+    try {
+      const config = await this.api().publicConfig();
+      this.webUrl = config.webUrl;
+      this.emit();
+    } catch {
+      // shown once the server is reachable (pairing code responses also carry it)
+    }
+  }
+
+  private async discardPending(): Promise<void> {
+    const pending = this.pending;
+    this.pending = null;
+    if (!pending?.session.refreshToken) return;
+    try {
+      await this.api().logout(pending.session.refreshToken);
+    } catch (err) {
+      this.options.logger.debug(`Could not end the temporary session: ${describeError(err)}`);
+    }
+  }
+
+  private resetToSignedOut(notice: string | null): void {
+    this.credentials = null;
+    this.deviceName = null;
+    this.paired = false;
+    this.phase = 'signed_out';
+    this.notice = notice;
+    this.connectionState = 'stopped';
+    this.connectionDetail = null;
+    this.emit();
+  }
+
+  private async checkRejected(err: unknown): Promise<void> {
+    if (err instanceof ApiError && err.status === 401 && this.phase === 'ready') {
+      await this.handleCredentialsRejected('unauthorized');
+    }
+  }
+
+  private async handleCredentialsRejected(reason: 'revoked' | 'unauthorized'): Promise<void> {
+    this.stopConnection();
+    this.executor.cancelPending('This PC was unpaired.');
+    await this.options.credentials.clear();
+    const message =
+      reason === 'revoked'
+        ? 'This PC was removed from your account. Sign in again to reconnect it.'
+        : 'This PC is no longer registered with the server. Sign in again to reconnect it.';
+    this.options.logger.warn(message);
+    this.options.ui.notify('PC Remote', message);
+    this.resetToSignedOut(message);
+  }
+
+  private startConnection(): void {
+    const credentials = this.credentials;
+    if (!credentials) return;
+    this.stopConnection();
+    const connection = new AgentConnection({
+      url: agentSocketUrl(credentials.serverUrl),
+      token: credentials.deviceToken,
+      agentVersion: this.options.agentVersion,
+      logger: this.options.logger,
+      heartbeat: async () => ({
+        stats: await this.systemInfo.stats(),
+        paused: this.paused,
+        dryRun: this.options.dryRun,
+      }),
+      initialState: () => ({ paused: this.paused, dryRun: this.options.dryRun }),
+      onCommand: (message) => void this.handleCommand(connection, message),
+      onCredentialsRejected: (reason) => void this.handleCredentialsRejected(reason),
+      onStateChange: (state, detail) => {
+        this.connectionState = state;
+        this.connectionDetail = detail;
+        this.emit();
+      },
+      onAuthenticated: ({ name, paired }) => {
+        this.deviceName = name;
+        this.setPaired(paired);
+        this.emit();
+      },
+      onPaired: (name) => {
+        this.deviceName = name;
+        this.setPaired(true);
+        this.emit();
+      },
+      onRenamed: (name) => {
+        this.deviceName = name;
+        this.emit();
+      },
+      ...this.options.connectionOptions,
+    });
+    this.connection = connection;
+    connection.start();
+  }
+
+  private stopConnection(): void {
+    this.connection?.stop();
+    this.connection = null;
+  }
+
+  private setPaired(paired: boolean): void {
+    const wasPaired = this.paired;
+    this.paired = paired;
+    if (paired && !wasPaired) {
+      this.options.logger.info('Paired with a phone');
+      this.options.onPaired?.(this.deviceName ?? '');
+    }
+  }
+
+  private addActivity(label: string, success: boolean, message: string): void {
+    this.activityId += 1;
+    this.activity = [{ id: this.activityId, at: Date.now(), label, success, message }, ...this.activity].slice(
+      0,
+      ACTIVITY_LIMIT,
+    );
+  }
+
+  private async handleCommand(connection: AgentConnection, message: CommandMessage): Promise<void> {
+    const label = COMMAND_META[message.command.type].label;
+    const parsed = parseCommandRequest(message.command);
+    const expiresAt = Date.parse(message.expiresAt);
+    let outcome: ExecutionOutcome;
+    if (!parsed.ok) {
+      outcome = { success: false, error: `Rejected an invalid command: ${parsed.error}` };
+    } else if (Number.isFinite(expiresAt) && Date.now() > expiresAt + LATE_TOLERANCE_MS) {
+      outcome = {
+        success: false,
+        error: 'The command arrived too late and was not executed. Check that the PC clock is correct.',
+      };
+    } else {
+      this.options.logger.info(`Executing "${parsed.value.type}"${this.options.dryRun ? ' (dry run)' : ''}`, {
+        commandId: message.commandId,
+      });
+      outcome = await this.executor.execute(message.commandId, parsed.value);
+    }
+    await connection.sendResult({
+      commandId: message.commandId,
+      success: outcome.success,
+      ...(outcome.result ? { result: outcome.result } : {}),
+      ...(outcome.error ? { error: outcome.error } : {}),
+    });
+    this.addActivity(label, outcome.success, outcome.success ? summarize(outcome.result) : (outcome.error ?? 'Failed.'));
+    this.emit();
+    if (outcome.afterReport) {
+      // Give the result a moment to leave the machine before e.g. going to sleep.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      try {
+        await outcome.afterReport();
+      } catch (err) {
+        const error = describeError(err);
+        this.options.logger.error(`${label} failed: ${error}`);
+        this.options.ui.notify(`${label} failed`, error);
+      }
+    }
+  }
+}

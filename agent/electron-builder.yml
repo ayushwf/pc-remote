@@ -1,0 +1,46 @@
+# Installer configuration (electron-builder). Build with:
+#   npm run dist:win     -> release/PC-Remote-Setup-<version>.exe (NSIS)
+#   npm run dist:mac     -> release/*.dmg
+#   npm run dist:linux   -> release/*.AppImage and *.deb
+appId: com.pcremote.agent
+productName: PC Remote
+copyright: Copyright © 2026 PC Remote contributors
+directories:
+  output: release
+  buildResources: build
+# Everything the app needs is bundled into dist/ by scripts/build.mjs.
+files:
+  - dist/**/*
+  - package.json
+  - '!dist/**/*.map'
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  artifactName: PC-Remote-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PC Remote
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+mac:
+  target: [dmg]
+  category: public.app-category.utilities
+  icon: build/icon.png
+  hardenedRuntime: true
+  extendInfo:
+    NSAppleEventsUsageDescription: PC Remote uses Apple Events to shut down, restart, log out and change the volume when you ask from your phone.
+linux:
+  target: [AppImage, deb]
+  category: Utility
+  icon: build/icon.png
+  maintainer: PC Remote contributors
+  synopsis: Control this PC from your phone

@@ -1,0 +1,157 @@
+// GENERATED FILE - DO NOT EDIT.
+// Source: prisma/schema.prisma. Regenerate with `npm run db:sync-postgres`.
+
+// PC Remote database schema.
+//
+// This file (SQLite) is the source of truth. `npm run db:sync-postgres` generates
+// prisma/postgres/schema.prisma from it with only the datasource provider changed;
+// a unit test fails if the two drift apart.
+//
+// Portability rules (SQLite <-> PostgreSQL):
+//   * no enums: status/type columns are strings validated by zod in @pc-remote/shared
+//   * no Json type: JSON payloads are stored as text and parsed with zod on read
+
+generator client {
+  provider = "prisma-client"
+  output   = "../../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String    @id @default(uuid())
+  /// Always stored lower-cased and trimmed.
+  email        String    @unique
+  /// argon2id hash (includes salt and parameters).
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+  devices      Device[]
+  commands     Command[]
+}
+
+/// One logged-in browser/app instance. Access tokens carry the session id (`sid`),
+/// so revoking a session immediately invalidates its access tokens too.
+model Session {
+  id            String         @id @default(uuid())
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent     String?
+  createdAt     DateTime       @default(now())
+  lastUsedAt    DateTime       @default(now())
+  revokedAt     DateTime?
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+}
+
+/// Rotating refresh tokens. Only the SHA-256 hash is stored. A token that is presented
+/// after it was already used (usedAt set) indicates theft: the whole session is revoked.
+model RefreshToken {
+  id        String    @id @default(uuid())
+  sessionId String
+  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([sessionId])
+}
+
+/// A PC running the agent. `tokenHash` is the SHA-256 of the device token (null once revoked).
+model Device {
+  id           String        @id @default(uuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  platform     String
+  hostname     String
+  osVersion    String?
+  agentVersion String?
+  tokenHash    String?       @unique
+  pairedAt     DateTime?
+  revoked      Boolean       @default(false)
+  revokedAt    DateTime?
+  lastSeenAt   DateTime?
+  /// Last reported system stats (JSON text).
+  lastStats    String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  pairingCodes PairingCode[]
+  commands     Command[]
+
+  @@index([userId])
+}
+
+/// 6-digit pairing codes. Stored as HMAC-SHA256(code) keyed with a server secret.
+model PairingCode {
+  id        String    @id @default(uuid())
+  deviceId  String
+  device    Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([codeHash])
+  @@index([deviceId])
+}
+
+/// status: pending | delivered | succeeded | failed | expired
+model Command {
+  id          String      @id @default(uuid())
+  deviceId    String
+  device      Device      @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        String
+  /// Validated parameters (JSON text).
+  params      String
+  status      String
+  /// Result payload reported by the agent (JSON text).
+  result      String?
+  error       String?
+  createdAt   DateTime    @default(now())
+  expiresAt   DateTime
+  deliveredAt DateTime?
+  completedAt DateTime?
+  screenshot  Screenshot?
+
+  @@index([deviceId, createdAt])
+  @@index([status, expiresAt])
+}
+
+/// Screenshot bytes returned by the `screenshot` command. Deleted after the retention period.
+model Screenshot {
+  id        String   @id @default(uuid())
+  commandId String   @unique
+  command   Command  @relation(fields: [commandId], references: [id], onDelete: Cascade)
+  mime      String
+  width     Int
+  height    Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+/// Append-only security/audit trail. Deliberately has no foreign keys so entries
+/// survive deletion of the user, device or command they refer to.
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  deviceId  String?
+  commandId String?
+  action    String
+  /// Extra context (JSON text).
+  detail    String?
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([deviceId, createdAt])
+}

@@ -1,0 +1,313 @@
+/**
+ * AgentService + AgentConnection against a fake relay (a local ws server speaking the real
+ * protocol). The real server is covered end-to-end by e2e/run.ts.
+ */
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { systemStatsSchema } from '@pc-remote/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type WebSocket, WebSocketServer } from 'ws';
+import { AgentService } from '../src/core/agentService.ts';
+import { rawDataToText } from '../src/core/connection.ts';
+import { MemoryCredentialStore, type StoredCredentials } from '../src/core/credentials.ts';
+import { silentLogger } from '../src/core/logger.ts';
+import { fakeUi, mockRunner } from './helpers.ts';
+
+type Json = Record<string, unknown>;
+
+class Inbox {
+  private readonly items: Json[] = [];
+  private readonly waiters: Array<{ match: (m: Json) => boolean; resolve: (m: Json) => void }> = [];
+
+  push(message: Json): void {
+    const index = this.waiters.findIndex((w) => w.match(message));
+    if (index >= 0) {
+      const [waiter] = this.waiters.splice(index, 1);
+      waiter?.resolve(message);
+    } else {
+      this.items.push(message);
+    }
+  }
+
+  next(match: (m: Json) => boolean = () => true, timeoutMs = 5000): Promise<Json> {
+    const index = this.items.findIndex(match);
+    if (index >= 0) return Promise.resolve(this.items.splice(index, 1)[0] as Json);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for a message')), timeoutMs);
+      this.waiters.push({
+        match,
+        resolve: (m) => {
+          clearTimeout(timer);
+          resolve(m);
+        },
+      });
+    });
+  }
+}
+
+interface RelayConnection {
+  socket: WebSocket;
+  inbox: Inbox;
+  send(message: Json): void;
+}
+
+async function startRelay() {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1', path: '/ws/agent' });
+  await once(wss, 'listening');
+  const pending: RelayConnection[] = [];
+  const waiting: Array<(c: RelayConnection) => void> = [];
+  wss.on('connection', (socket) => {
+    const inbox = new Inbox();
+    socket.on('message', (data) => inbox.push(JSON.parse(rawDataToText(data)) as Json));
+    const connection = { socket, inbox, send: (m: Json) => socket.send(JSON.stringify(m)) };
+    const waiter = waiting.shift();
+    if (waiter) waiter(connection);
+    else pending.push(connection);
+  });
+  return {
+    url: `http://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+    nextConnection: () =>
+      new Promise<RelayConnection>((resolve) => {
+        const ready = pending.shift();
+        if (ready) resolve(ready);
+        else waiting.push(resolve);
+      }),
+    close: async () => {
+      for (const client of wss.clients) client.terminate();
+      await new Promise((resolve) => wss.close(resolve));
+    },
+  };
+}
+
+const TOKEN = `pcr_dev_${'t'.repeat(43)}`;
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init.headers as Record<string, string>) },
+  });
+}
+
+const CONFIG = { webUrl: 'http://web.test', serverVersion: '1.0.0', commandTtlSeconds: 60, pairingCodeTtlSeconds: 300 };
+
+async function setup(options: { credentials?: StoredCredentials | null; fetchImpl?: typeof fetch } = {}) {
+  const relay = await startRelay();
+  cleanups.push(() => relay.close());
+  const store = new MemoryCredentialStore(
+    options.credentials === undefined
+      ? { version: 1, serverUrl: relay.url, deviceId: 'dev-1', deviceToken: TOKEN, email: 'alice@example.com' }
+      : options.credentials,
+  );
+  const ui = fakeUi();
+  const onPaired = vi.fn();
+  const { runner } = mockRunner();
+  const service = new AgentService({
+    platform: 'win32',
+    agentVersion: '1.0.0-test',
+    dryRun: true,
+    serverUrl: relay.url,
+    credentials: store,
+    ui,
+    logger: silentLogger,
+    runner,
+    hostname: 'TEST-PC',
+    osVersion: '10.0.26100',
+    noticeSeconds: 1,
+    fetchImpl: options.fetchImpl ?? (async () => jsonResponse(CONFIG)),
+    onPaired,
+    connectionOptions: { backoff: { baseMs: 20, maxMs: 100, jitter: 0 }, livenessTimeoutMs: 5000, replacedDelayMs: 50 },
+  });
+  cleanups.push(() => service.dispose());
+  return { relay, store, service, ui, runner, onPaired };
+}
+
+async function connectAndAuth(relay: Awaited<ReturnType<typeof startRelay>>, paired = true) {
+  const connection = await relay.nextConnection();
+  const auth = await connection.inbox.next((m) => m.type === 'auth');
+  connection.send({ type: 'auth_ok', deviceId: 'dev-1', name: 'Test PC', paired, heartbeatIntervalMs: 60_000 });
+  return { connection, auth };
+}
+
+const commandMessage = (commandId: string, command: Json, expiresInMs = 60_000) => ({
+  type: 'command',
+  commandId,
+  command,
+  expiresAt: new Date(Date.now() + expiresInMs).toISOString(),
+});
+
+describe('agent service with a relay', () => {
+  it('authenticates with the device token and sends heartbeats', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection, auth } = await connectAndAuth(relay);
+    expect(auth).toEqual({ type: 'auth', token: TOKEN, agentVersion: '1.0.0-test', paused: false, dryRun: true });
+    const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat');
+    expect(heartbeat).toMatchObject({ paused: false, dryRun: true });
+    expect(() => systemStatsSchema.parse(heartbeat.stats)).not.toThrow();
+    await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ connection: 'online', paired: true, deviceName: 'Test PC' }));
+    expect(service.snapshot().webUrl).toBe('http://web.test');
+  });
+
+  it('executes valid commands (dry run) and reports results', async () => {
+    const { relay, service, runner } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    connection.send(commandMessage('c-1', { type: 'volume_set', params: { level: 30 } }));
+    const result = await connection.inbox.next((m) => m.type === 'command_result');
+    expect(result).toEqual({
+      type: 'command_result',
+      commandId: 'c-1',
+      success: true,
+      result: { kind: 'volume', level: 30, muted: false, message: 'Dry run (simulated): Volume 30%' },
+    });
+    connection.send(commandMessage('c-2', { type: 'shutdown', params: { delaySeconds: 0 } }));
+    const shutdown = await connection.inbox.next((m) => m.type === 'command_result' && m.commandId === 'c-2');
+    expect(shutdown).toMatchObject({ success: true, result: { message: expect.stringContaining('Dry run') } });
+    expect(runner.run).not.toHaveBeenCalledWith(expect.stringContaining('shutdown.exe'), expect.anything(), expect.anything());
+    await vi.waitFor(() => expect(service.snapshot().activity.map((a) => a.label)).toEqual(['Shut down', 'Set volume']));
+  });
+
+  it('rejects commands with invalid parameters without executing them', async () => {
+    const { relay, service, ui } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    connection.send(commandMessage('bad-1', { type: 'volume_set', params: { level: 101 } }));
+    connection.send(commandMessage('bad-2', { type: 'show_message', params: { text: 'hi', extra: 'x' } }));
+    connection.send(commandMessage('bad-3', { type: 'open_url', params: { url: 'file:///etc/passwd' } }));
+    for (const id of ['bad-1', 'bad-2', 'bad-3']) {
+      const result = await connection.inbox.next((m) => m.commandId === id);
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining('Rejected an invalid command') });
+    }
+    expect(ui.showMessage).not.toHaveBeenCalled();
+  });
+
+  it('ignores command types outside the whitelist', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    connection.send(commandMessage('evil', { type: 'run_shell', params: { cmd: 'calc.exe' } }));
+    connection.send(commandMessage('ok', { type: 'lock', params: {} }));
+    const next = await connection.inbox.next((m) => m.type === 'command_result');
+    expect(next.commandId).toBe('ok');
+  });
+
+  it('refuses commands that arrive long after they expired', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    connection.send(commandMessage('late', { type: 'lock', params: {} }, -11 * 60_000));
+    expect(await connection.inbox.next((m) => m.type === 'command_result')).toMatchObject({
+      success: false,
+      error: expect.stringContaining('too late'),
+    });
+  });
+
+  it('tells the server immediately when remote control is paused', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    await connection.inbox.next((m) => m.type === 'heartbeat');
+    service.setPaused(true);
+    expect(await connection.inbox.next((m) => m.type === 'heartbeat')).toMatchObject({ paused: true });
+    connection.send(commandMessage('p-1', { type: 'lock', params: {} }));
+    expect(await connection.inbox.next((m) => m.type === 'command_result')).toMatchObject({
+      success: false,
+      error: 'Remote control is paused on this PC.',
+    });
+  });
+
+  it('notices pairing done on the phone', async () => {
+    const { relay, service, onPaired } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay, false);
+    await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ connection: 'online', paired: false }));
+    connection.send({ type: 'paired', name: 'Office PC' });
+    await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ paired: true, deviceName: 'Office PC' }));
+    expect(onPaired).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconnects after the connection drops', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const first = await connectAndAuth(relay);
+    first.connection.socket.terminate();
+    const second = await connectAndAuth(relay);
+    expect(second.auth.token).toBe(TOKEN);
+    await vi.waitFor(() => expect(service.snapshot().connection).toBe('online'));
+  });
+
+  it('signs out locally when the server revokes the device', async () => {
+    const { relay, service, store } = await setup();
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    await vi.waitFor(() => expect(service.snapshot().connection).toBe('online'));
+    connection.socket.close(4003, 'Device revoked');
+    await vi.waitFor(() => expect(service.snapshot().phase).toBe('signed_out'));
+    expect(service.snapshot().notice).toMatch(/removed from your account/);
+    expect(await store.load()).toBeNull();
+  });
+});
+
+describe('sign-in and registration', () => {
+  it('logs in, registers the PC, ends the temporary session and connects', async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      requests.push({ url: input, init });
+      const path = new URL(input).pathname;
+      if (path === '/api/auth/login') {
+        return jsonResponse(
+          {
+            user: { id: 'u1', email: 'alice@example.com', createdAt: new Date().toISOString() },
+            accessToken: 'access-1',
+            accessTokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+          },
+          { headers: { 'set-cookie': 'pcr_refresh=pcr_rt_secret; Path=/api/auth; HttpOnly; SameSite=Strict' } },
+        );
+      }
+      if (path === '/api/agent/register') {
+        return jsonResponse({ deviceId: 'dev-9', deviceToken: TOKEN, name: 'Gaming PC' }, { status: 201 });
+      }
+      if (path === '/api/auth/logout') return new Response(null, { status: 204 });
+      return jsonResponse(CONFIG);
+    }) as typeof fetch;
+
+    const { relay, service, store } = await setup({ credentials: null, fetchImpl });
+    await service.init();
+    expect(service.snapshot()).toMatchObject({ phase: 'signed_out', suggestedName: 'TEST-PC' });
+
+    await expect(service.authenticate({ mode: 'signup', email: 'a@b.co', password: 'short', confirmPassword: 'short' })).rejects.toThrow(
+      'at least 8',
+    );
+    await expect(
+      service.authenticate({ mode: 'signup', email: 'a@b.co', password: 'long enough 1', confirmPassword: 'different 1' }),
+    ).rejects.toThrow('do not match');
+
+    await service.authenticate({ mode: 'login', email: ' Alice@Example.com ', password: 'correct horse' });
+    expect(service.snapshot()).toMatchObject({ phase: 'naming', email: 'alice@example.com' });
+    await service.register('Gaming PC');
+
+    const login = requests.find((r) => r.url.endsWith('/api/auth/login'));
+    expect(JSON.parse(login?.init?.body as string)).toEqual({ email: 'alice@example.com', password: 'correct horse' });
+    const register = requests.find((r) => r.url.endsWith('/api/agent/register'));
+    expect((register?.init?.headers as Record<string, string>).authorization).toBe('Bearer access-1');
+    expect(JSON.parse(register?.init?.body as string)).toEqual({
+      name: 'Gaming PC',
+      platform: 'win32',
+      hostname: 'TEST-PC',
+      osVersion: '10.0.26100',
+      agentVersion: '1.0.0-test',
+    });
+    const logout = requests.find((r) => r.url.endsWith('/api/auth/logout'));
+    expect(logout?.init?.headers).toMatchObject({ cookie: 'pcr_refresh=pcr_rt_secret', 'x-pc-remote-client': 'agent' });
+
+    expect(await store.load()).toMatchObject({ deviceId: 'dev-9', deviceToken: TOKEN, serverUrl: relay.url });
+    expect(service.snapshot()).toMatchObject({ phase: 'ready', deviceName: 'Gaming PC', paired: false });
+    const { auth } = await connectAndAuth(relay, false);
+    expect(auth.token).toBe(TOKEN);
+  });
+});

@@ -1,0 +1,432 @@
+# PC Remote
+
+Control your computer from your phone, from anywhere: shut down (now or later), restart, sleep, lock,
+log off, change the volume, show a message, take a screenshot, open a web page and see live status
+(CPU, RAM, battery, uptime).
+
+Anyone can sign up. Every account has its own PCs, and **nobody can see or control another
+person's PCs**. The server checks that on every request, and tests prove it.
+
+PC Remote has three parts:
+
+| Part | Folder | What it is |
+|---|---|---|
+| **Server** | `server/` | Accounts, pairing and the relay between phones and PCs. Node.js, Fastify, WebSockets, Prisma; PostgreSQL in production, SQLite for development. Also serves the phone app. |
+| **PC app** | `agent/` | A small tray app (Electron) for Windows, also macOS and Linux. It keeps one **outbound** connection to the server, so it works behind home routers with no port forwarding. |
+| **Phone app** | `web/` | An installable web app (PWA, React + Vite). Open it in the phone's browser and add it to the home screen. |
+| Shared | `shared/` | The fixed command list, validation schemas and message types used by all three. |
+
+**Contents:** [How it works](#how-it-works) ·
+[Local development](#local-development-one-command) · [Tests](#tests) ·
+[Deploy: VPS + Docker + Caddy](#deploy-on-a-vps-with-docker-and-caddy) ·
+[Deploy: Render](#deploy-on-render) · [Deploy: Railway](#deploy-on-railway) ·
+[Build the Windows installer](#build-the-windows-installer) ·
+[Getting started (new users)](#getting-started-as-a-new-user) ·
+[Configuration reference](#configuration-reference) · [Security](#security) ·
+[Known limitations](#known-limitations)
+
+---
+
+## How it works
+
+```
+┌──────────────────┐   HTTPS: REST API    ┌────────────────────┐   WSS, opened by the PC   ┌──────────────────┐
+│ Phone app (PWA)  │ ───────────────────► │       Server       │ ◄───────────────────────► │  PC app (tray)   │
+│ sign in, pair,   │                      │ accounts, pairing, │   ► commands              │ runs only the    │
+│ send commands    │ ◄─────────────────── │ relay, audit log   │   ◄ results, heartbeats   │ fixed command    │
+└──────────────────┘   WSS: live status   └─────────┬──────────┘                           │ list             │
+                          and results               │ Prisma                               └──────────────────┘
+                                          ┌─────────▼──────────┐
+                                          │ PostgreSQL         │
+                                          │ (SQLite in dev)    │
+                                          └────────────────────┘
+```
+
+The phone never talks to the PC directly. A command travels like this:
+
+```mermaid
+sequenceDiagram
+    participant P as Phone app
+    participant S as Server
+    participant A as PC app
+    P->>S: POST /api/devices/{id}/commands  {"type": "lock"}
+    Note over S: Is this PC the user's? Valid parameters?<br/>Rate limit. Audit log. Expires in 60 s.
+    S->>A: command (over the PC's WebSocket)
+    Note over A: Validates again, runs the hardcoded<br/>action (development builds only log it)
+    A->>S: command_result
+    S->>P: command_update (live), kept in history and audit log
+```
+
+If the PC is offline and the command can't be delivered within 60 seconds, it is marked
+**expired** and never runs later. A shutdown sent at night therefore can't fire the next morning.
+Shutdown, restart and log off show a 10-second notice with **Cancel** on the PC before they run.
+
+Protocol details, the data model and the command lifecycle are in [PLAN.md](PLAN.md). Choices
+the original spec left open are in [DECISIONS.md](DECISIONS.md).
+
+---
+
+## Local development (one command)
+
+You need **Node.js 22.22 or newer** (developed on Node 26) and npm 10 or newer, on Windows, macOS or Linux.
+
+```bash
+npm install
+npm run dev
+```
+
+`npm run dev` starts three things:
+
+* the **server** on http://localhost:8080, with a SQLite database (`server/dev.db`, created and
+  migrated automatically);
+* the **phone app** on http://localhost:5173 (open it in your browser; it forwards `/api` and `/ws`
+  to the server);
+* the **PC app** in dry-run mode, pointed at the local server. The first start downloads the
+  Electron runtime (about 100 MB).
+
+Then:
+
+1. Open http://localhost:5173 and create an account.
+2. In the PC app window, sign in with the same account and name the PC.
+3. The PC app shows **Connect your phone** with a QR code and a 6-digit code.
+4. In the phone app, tap **Pair a PC** and type the code.
+5. Open the PC on the dashboard and press buttons. The PC app's **Recent activity** list and log
+   show what it *would* have done.
+
+> **Dry run.** Development builds of the PC app *never* shut down, restart, sleep, lock or log off
+> the computer, whatever `DRY_RUN` says. They log `[DRY RUN] would run: …` instead. Only an
+> installer built with `npm run agent:dist:win` (or `dist:mac` / `dist:linux`) executes real
+> commands, and even then `DRY_RUN=true` forces dry run.
+
+**Without Electron:** `npm run dev:core` starts only the server and the phone app. A simulated PC
+(the real PC-app core in dry-run mode, unable to start any program) can then pair with it:
+
+```bash
+npm run agent:sim -- --email you@example.com --password "at least 8 chars" --signup --name "Test PC"
+```
+
+It prints a pairing code; leave out `--signup` if the account already exists.
+
+**Trying it on your phone before deploying.** The dev server only listens on this computer. To reach
+it from a phone on the same Wi-Fi, start the server with `HOST=0.0.0.0`, a `JWT_SECRET` of 32+
+random characters and `WEB_ORIGIN=http://<this-PC's-LAN-IP>:5173`, and the phone app with
+`npm run dev -w @pc-remote/web -- --host`. Browsers only allow the camera over HTTPS, so type the
+6-digit code instead of scanning. Deploying (below) is usually quicker.
+
+### Useful scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Server + phone app + PC app (dry run) |
+| `npm run dev:core` | Server + phone app only |
+| `npm run agent:sim -- …` | Simulated dry-run PC, no Electron needed |
+| `npm run lint` · `npm run typecheck` · `npm test` | Checks (see [Tests](#tests)) |
+| `npm run build` | Production builds of the server, phone app and PC app |
+| `npm run agent:dist:win` | Windows installer (see [below](#build-the-windows-installer)) |
+| `npm run db:migrate` | Apply database migrations |
+| `npm run icons` | Regenerate the app icons from code |
+
+### Changing the database schema
+
+`server/prisma/schema.prisma` (SQLite) is the source of truth, and the PostgreSQL schema is
+generated from it:
+
+1. Edit `server/prisma/schema.prisma`, then `npm run db:migrate:dev -w @pc-remote/server -- --name <change>`.
+2. `npm run db:sync-postgres -w @pc-remote/server` regenerates `server/prisma/postgres/schema.prisma`
+   (a test fails if the two drift apart).
+3. Create the matching PostgreSQL migration in `server/prisma/postgres/migrations/<timestamp>_<change>/migration.sql`,
+   for example with `npx prisma migrate diff --from-schema <previous postgres schema> --to-schema prisma/postgres/schema.prisma --script`.
+
+---
+
+## Tests
+
+All three must pass with zero errors:
+
+```bash
+npm run lint        # ESLint (typescript-eslint, type-aware) on every package
+npm run typecheck   # tsc --noEmit (strict) on every package, the e2e script and scripts/
+npm test            # unit and component tests of every package, then the end-to-end test
+```
+
+* **Server** (Vitest, real SQLite database per file, real WebSockets): sign-up and login, refresh
+  token rotation and reuse detection, logout and logout-everywhere, pairing (valid, expired, reused,
+  wrong, rate-limited), **cross-user isolation** (user A cannot see, pair, rename, unpair or
+  command user B's PCs), the command lifecycle including the 60-second expiry, input validation,
+  revocation disconnecting the PC, configuration.
+* **PC app** (Vitest): each platform's command mapper with a mocked process runner, asserting the
+  exact program and arguments; parameter validation; dry-run behaviour; reconnection with backoff;
+  heartbeats; the power-action notice.
+* **Phone app** (Vitest + Testing Library): sign-in and sign-up, pairing, the dashboard, the device
+  screen, confirmation dialogs, settings, live updates.
+* **End-to-end** (`npm run test:e2e`): starts the real server and a simulated dry-run PC, then acts
+  as two phones. It signs up, pairs, sends **every command type** and checks the results, plus
+  validation, isolation, offline expiry, pause, rename, unpair and the audit log (65 checks). Its
+  process runner refuses to start any program, so nothing runs on the test machine.
+
+The end-to-end test can also run against a production-style server and PostgreSQL:
+`E2E_SERVER=bundle` runs `server/dist/index.js` (after `npm run build -w @pc-remote/server`),
+`E2E_SERVER_DIR=<folder>` runs a server from another folder, and `E2E_DATABASE_URL=postgresql://…`
+uses that (empty) database instead of a temporary SQLite file.
+
+---
+
+## Deploying
+
+Every option runs the same Docker image ([`server/Dockerfile`](server/Dockerfile)): API,
+WebSocket relay and phone app on one HTTPS address. Pending database migrations are applied each
+time the container starts.
+
+**HTTPS is required in production.** The server refuses a plain `http://` `WEB_ORIGIN`, and
+phones only install the app and allow the camera on HTTPS.
+
+### Deploy on a VPS with Docker and Caddy
+
+[`docker-compose.yml`](docker-compose.yml) runs three containers. **server** is PC Remote,
+**db** is PostgreSQL 17 (not reachable from outside), and **caddy** is the HTTPS reverse proxy.
+Caddy gets and renews a Let's Encrypt certificate automatically
+([`deploy/Caddyfile`](deploy/Caddyfile)).
+
+1. **Get a server**: any Linux VPS with 1 GB RAM. Install Docker Engine and the Compose plugin
+   ([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)).
+2. **Point a domain at it**: an `A` record (and `AAAA` for IPv6) such as `remote.example.com` →
+   the VPS's IP address. Open ports **80** and **443** (TCP) and **443/UDP**, for example
+   `sudo ufw allow 22,80,443/tcp && sudo ufw allow 443/udp`.
+3. **Configure and start**:
+
+   ```bash
+   git clone <your copy of this repository> pc-remote && cd pc-remote
+   cp deploy/docker.env.example .env
+   nano .env      # DOMAIN, POSTGRES_PASSWORD (openssl rand -hex 24), JWT_SECRET (openssl rand -hex 32)
+   docker compose up -d --build
+   ```
+
+4. **Check**: `docker compose ps` (all running, server "healthy"), `docker compose logs -f server`,
+   and open `https://<your domain>` on your phone.
+5. **Update**: `git pull && docker compose up -d --build`.
+6. **Back up** the database: `docker compose exec db pg_dump -U pcremote pcremote > pc-remote-backup.sql`.
+
+The server's port is published on `127.0.0.1:8080` only, so `curl http://127.0.0.1:8080/api/health`
+works on the VPS itself and everything else goes through Caddy. `TRUST_PROXY=1` tells the server
+there is exactly one proxy in front, so rate limits see the real client address.
+
+### Deploy on Render
+
+[`render.yaml`](render.yaml) is a Render Blueprint. It creates the **pc-remote** web service from
+the Dockerfile and a **pc-remote-db** PostgreSQL database that only Render services can reach. It
+also generates a random `JWT_SECRET`.
+
+1. Push this repository to your GitHub (or GitLab) account.
+2. In Render: **New → Blueprint**, pick the repository and confirm. Render builds and deploys it.
+3. Open the service's URL (`https://pc-remote-xxxx.onrender.com`). The server reads its own public
+   address from Render's `RENDER_EXTERNAL_URL`, so there is nothing else to set.
+4. **Custom domain:** add it to the service in Render, then set the environment variable
+   `WEB_ORIGIN=https://remote.example.com`. Separate several addresses with commas.
+
+The Blueprint uses Render's default instance types (paid). Free web services sleep when idle,
+which disconnects every PC, and free databases expire. Use them only to try it out.
+
+### Deploy on Railway
+
+[`railway.json`](railway.json) tells Railway to build `server/Dockerfile` and to use
+`/api/health` as its health check.
+
+1. **New Project → Deploy from GitHub repo** and pick this repository.
+2. In the project: **+ New → Database → PostgreSQL**.
+3. In the PC Remote service, **Variables**:
+   * `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
+   * `JWT_SECRET` = a random value (`openssl rand -hex 32`)
+   * `TRUST_PROXY` = `true`
+4. **Settings → Networking → Generate Domain**. The server reads it from Railway's
+   `RAILWAY_PUBLIC_DOMAIN`. For a custom domain, also set `WEB_ORIGIN=https://remote.example.com`.
+
+### Any other host
+
+```bash
+docker build -f server/Dockerfile -t pc-remote-server .     # from the repository root
+docker run -p 8080:8080 -e DATABASE_URL=postgresql://… -e JWT_SECRET=… -e WEB_ORIGIN=https://remote.example.com pc-remote-server
+```
+
+Put an HTTPS reverse proxy in front and set `TRUST_PROXY` to match it (see the
+[reference](#server)).
+
+---
+
+## Build the Windows installer
+
+On Windows, from the repository root, set your server's address and build:
+
+```powershell
+$env:PCREMOTE_SERVER_URL = "https://remote.example.com"
+npm run agent:dist:win
+```
+
+The installer is written to **`agent/release/PC-Remote-Setup-1.0.0.exe`**. `PCREMOTE_SERVER_URL`
+becomes the default server address in the app, and users can still change it there. Without it,
+the build defaults to `http://localhost:8080` and prints a warning.
+
+* **This build executes real commands.** A phone can shut that PC down. To try an installed copy
+  safely, start it with the environment variable `DRY_RUN=true`.
+* **Code signing.** The installer is unsigned, so Windows SmartScreen shows "Windows protected
+  your PC" (**More info → Run anyway**). To sign it, set `CSC_LINK` (path or base64 of a `.pfx`
+  certificate) and `CSC_KEY_PASSWORD` before building; electron-builder signs automatically.
+* **Smart App Control.** On Windows 11 PCs where Smart App Control is on (Windows Security → App &
+  browser control), unsigned apps are **blocked outright**, with no "Run anyway". That includes
+  this app, the Electron runtime used by `npm run dev`, and a helper program electron-builder runs
+  while building the installer. On such a PC, build in CI (below) or on another PC, and test
+  on a PC without Smart App Control. Signing with a trusted code-signing certificate is the only way
+  to run on Smart App Control PCs.
+* **Build in the cloud instead:** push the repository to GitHub, open **Actions → Windows installer
+  → Run workflow**, enter your server address, and download `PC-Remote-Setup` from the finished
+  run ([`.github/workflows/windows-installer.yml`](.github/workflows/windows-installer.yml)). It
+  runs lint, type checks and all tests first. Add the secrets `WINDOWS_CSC_LINK` and
+  `WINDOWS_CSC_KEY_PASSWORD` to sign.
+* **A zip instead of an installer** (for a quick test on another PC; unzip and run `PC Remote.exe`):
+  in `agent/`, run `npm run build:prod`, then
+  `npx electron-builder --config electron-builder.yml --win zip '-c.win.artifactName=PC-Remote-${version}-win-x64.${ext}'`.
+* **macOS and Linux:** run `npm run dist:mac -w @pc-remote/agent` on a Mac (`.dmg`; it must be
+  signed and notarised to open without warnings), or `npm run dist:linux -w @pc-remote/agent`
+  (`.AppImage` and `.deb`).
+
+---
+
+## Getting started as a new user
+
+1. **On your phone**, open your PC Remote address (for example `https://remote.example.com`) and
+   tap **Create an account**. Your password needs at least 8 characters.
+2. **Add it to your home screen**:
+   * iPhone (Safari): **Share → Add to Home Screen**
+   * Android (Chrome): **⋮ → Install app** (or Add to Home screen)
+3. **On your PC**, run `PC-Remote-Setup-<version>.exe`. If SmartScreen warns, choose
+   **More info → Run anyway**.
+4. In PC Remote on the PC, **sign in** with the same account (or create it there), then confirm
+   the PC's name. It defaults to the computer's name.
+5. The PC shows **Connect your phone**, with a QR code and a 6-digit code that is valid for 5
+   minutes (**New code** makes another).
+6. On the phone, tap **Pair a PC**. Either **Scan QR code** or type the 6 digits. The PC shows
+   **Paired ✓** and moves to the system tray.
+7. Tap your PC on the phone to control it:
+   * Shut down (now, or in 1, 5 or 30 minutes), restart and log off ask you to confirm. The PC then
+     shows a 10-second notice in which anyone at the PC can press **Cancel**.
+   * Cancel a scheduled shutdown, sleep, lock, volume, show a message, take a screenshot, open a
+     web page and refresh the status.
+   * The history shows whether each command **succeeded**, **failed** or **expired** (the PC was
+     offline for more than 60 seconds).
+8. **On the PC**, the tray icon's menu offers **Pause remote control** (the PC refuses every
+   command until you resume), **Open PC Remote**, **Log out of this PC** (which also removes it
+   from your phone) and **Quit**. PC Remote starts with Windows; you can turn that off in its
+   window.
+9. **In the phone app's settings** you can rename or unpair a PC, log out, and **log out of all
+   sessions** if you lose a phone.
+
+You can pair several PCs. Each appears on the dashboard with a live online/offline status.
+
+---
+
+## Configuration reference
+
+### Server
+
+Environment variables only. For local development, `server/.env` or `.env` at the repository root
+is read too (see [`.env.example`](.env.example)). Never commit real values.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NODE_ENV` | `development` | `production` enables the production checks below; `test` is for tests. |
+| `DATABASE_URL` | `file:./dev.db` | `postgresql://user:pass@host:5432/db` in production; `file:` = SQLite (relative to `server/`). |
+| `JWT_SECRET` | dev-only value | **Required in production.** 32+ random characters (`openssl rand -hex 32`). |
+| `WEB_ORIGIN` | dev: `http://localhost:5173` | **Required in production** unless on Render/Railway. The phone app's address(es), comma-separated; must be `https://` in production. CORS and WebSocket origins are locked to it. |
+| `PUBLIC_WEB_URL` | first `WEB_ORIGIN` | Address used in QR codes and pairing links. |
+| `RENDER_EXTERNAL_URL` / `RAILWAY_PUBLIC_DOMAIN` | set by the platform | Used as `WEB_ORIGIN` when that is not set. |
+| `HOST` | dev: `127.0.0.1`, production: `0.0.0.0` | Listen address. Any address other than this computer needs a real `JWT_SECRET`. |
+| `PORT` | `8080` | Listen port (Render and Railway set it). |
+| `SERVE_WEB` | `false` (`true` in the Docker image) | Serve the built phone app (`web/dist`) from the server. |
+| `WEB_DIST_DIR` | `../web/dist` | Where the built phone app is. |
+| `TRUST_PROXY` | off | Behind a reverse proxy: `1` (one proxy, e.g. Caddy), `true` (Render, Railway), or a list of proxy addresses/CIDRs. Rate limits use the client address this produces. |
+| `LOG_LEVEL` | `info` | `fatal` … `trace`, or `silent`. |
+| `LOG_PRETTY` | `true` in development | Human-readable logs instead of JSON. |
+| `ACCESS_TOKEN_TTL_SECONDS` | `900` | Access token lifetime (15 min). |
+| `REFRESH_TOKEN_TTL_DAYS` | `30` | Session lifetime without use. |
+| `REFRESH_REUSE_GRACE_SECONDS` | `20` | A just-rotated refresh token may be replayed this long (parallel tabs) before it counts as theft. |
+| `COMMAND_TTL_SECONDS` | `60` | Undelivered commands expire after this. |
+| `COMMAND_RESULT_TIMEOUT_SECONDS` | `120` | Delivered commands with no result are marked failed after this. |
+| `PAIRING_CODE_TTL_SECONDS` | `300` | Pairing code lifetime. |
+| `HEARTBEAT_INTERVAL_MS` | `30000` | How often PCs report status. |
+| `SCREENSHOT_RETENTION_HOURS` | `24` | Screenshots are deleted after this. |
+| `COOKIE_SECURE` | `true` in production | `Secure` flag of the refresh cookie. |
+| `COOKIE_SAMESITE` | `strict` | `strict`, `lax` or `none` (`none` requires `COOKIE_SECURE=true`). |
+| `RATE_LIMIT_LOGIN_PER_MINUTE` | `10` | Per IP address. |
+| `RATE_LIMIT_SIGNUP_PER_HOUR` | `20` | Per IP address. |
+| `RATE_LIMIT_PAIRING_PER_MINUTE` | `5` | Pairing attempts per account. |
+| `RATE_LIMIT_COMMANDS_PER_MINUTE` | `30` | Commands per account. |
+
+Docker Compose itself reads three values from `.env` (see
+[`deploy/docker.env.example`](deploy/docker.env.example)): `DOMAIN`, `POSTGRES_PASSWORD` and
+`JWT_SECRET`.
+
+### PC app
+
+| Variable | When | Meaning |
+|---|---|---|
+| `PCREMOTE_SERVER_URL` | build time (`agent:dist:*`) | Default server address in the installer. In development it is also read at start. |
+| `DRY_RUN` | run time | `true` forces dry run in an installed (production) build. Development builds are always dry run. |
+| `PCREMOTE_LOG_LEVEL` | run time | `debug` for more detail. Logs are in the app's data folder (`%APPDATA%\PC Remote\logs` on Windows; **Open logs** in the app). |
+
+### Phone app
+
+| Variable | When | Meaning |
+|---|---|---|
+| `VITE_API_URL` | build time | Only if the phone app is hosted apart from the server: the server's `https://` address. By default it uses its own address. |
+| `PCREMOTE_API_PROXY` | development | Where `npm run dev` forwards `/api` and `/ws` (default `http://localhost:8080`). |
+
+---
+
+## Security
+
+* **No shell commands from the phone, ever.** Commands come from a fixed list in
+  `shared/src/commands.ts`. The PC app maps each one to a hardcoded program and arguments and
+  starts it with `execFile` (no shell). Parameters (volume %, message text, URL) are validated with
+  zod on the phone, the server *and* the PC, and are never put into a shell string.
+* **Passwords** are hashed with argon2id and must have at least 8 characters.
+* **Sessions:** access tokens are JWTs that last 15 minutes and live only in the phone app's
+  memory. Refresh tokens are random values in an HttpOnly, SameSite=Strict cookie. They are stored
+  hashed, rotated on every use and revocable, and reusing an old one revokes the whole session.
+* **PC credentials:** each PC gets its own random device token, stored hashed on the server and
+  encrypted with the operating system's keychain on the PC (Electron `safeStorage`), never in plain
+  text. Unpairing or logging out revokes it and disconnects the PC immediately.
+* **Isolation:** every request checks that the PC belongs to the signed-in user. Tests prove that
+  user A cannot see, pair, rename, unpair or command user B's PCs.
+* **Pairing codes** have 6 digits, last 5 minutes, work once, are rate-limited, and are replaced
+  when a new one is made.
+* **Rate limits** apply to sign-up, login, pairing and commands. Strict security headers (CSP,
+  HSTS, frame protection) are sent, and CORS and WebSocket origins are locked to `WEB_ORIGIN`.
+* **Audit log:** who sent which command to which PC, when, and the result, plus sign-ins, pairing
+  and revocations.
+* **Secrets** come only from environment variables. `.env` files are git-ignored and never copied
+  into the Docker image.
+
+---
+
+## Known limitations
+
+* **A PC that is switched off can't be turned on.** A sleeping or hibernating PC is offline too.
+  Wake-on-LAN is out of scope: it needs a device on the same local network.
+* **Commands are only for PCs that are online.** A command that can't be delivered within 60
+  seconds expires and never runs later.
+* **One server instance.** Live connections and rate limits are kept in memory, so run a single
+  instance. Several instances would need a shared message bus and rate-limit store.
+* **Unsigned installers** trigger SmartScreen on Windows and Gatekeeper on macOS until you add
+  code-signing certificates.
+* **Windows:** sleep uses `SetSuspendState`. On "Modern Standby" laptops it may hibernate or behave
+  differently. Volume and battery use fixed PowerShell scripts passed with `-EncodedCommand`, which
+  some antivirus products flag.
+* **macOS:** shutdown, restart, log off and volume use Apple Events, so allow PC Remote under
+  Privacy & Security → Automation. Screenshots need Screen Recording permission. Lock puts the
+  display to sleep, which locks the Mac only if a password is required immediately after sleep.
+* **Linux:** commands depend on the desktop environment's tools (`systemctl`, `loginctl`,
+  `xdg-screensaver`/`gnome-screensaver-command`/`dm-tool`, `wpctl`/`pactl`/`amixer`,
+  `xdg-open`). Without a desktop keyring the sign-in is not remembered after a restart.
+* **QR scanning needs HTTPS** (the camera). Over plain HTTP, type the 6-digit code.
+* **Screenshots** are stored in the database for 24 hours.
+* **Login rate limits are per IP address**, so `TRUST_PROXY` must match your proxy setup or limits
+  may see the proxy's address instead of the client's.

@@ -1,0 +1,30 @@
+import type { ApiErrorCode } from '@pc-remote/shared';
+import { firstIssueMessage } from '@pc-remote/shared';
+import type { z } from 'zod';
+
+/** An error that maps directly to an HTTP response `{ error: { code, message } }`. */
+export class HttpError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: ApiErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
+
+export const badRequest = (message: string) => new HttpError(400, 'bad_request', message);
+export const validationError = (message: string) => new HttpError(400, 'validation_error', message);
+export const unauthorized = (message = 'Authentication required') => new HttpError(401, 'unauthorized', message);
+export const tokenExpired = () => new HttpError(401, 'token_expired', 'Access token expired');
+export const notFound = (message = 'Not found') => new HttpError(404, 'not_found', message);
+export const conflict = (message: string) => new HttpError(409, 'conflict', message);
+export const invalidCode = () => new HttpError(400, 'invalid_code', 'Invalid or expired pairing code');
+
+/** Parses `input` with a zod schema or throws a 400 validation error. */
+export function parseOrThrow<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
+  const result = schema.safeParse(input);
+  if (!result.success) throw validationError(firstIssueMessage(result.error));
+  return result.data;
+}

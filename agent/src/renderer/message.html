@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+    <title>Message from your phone</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="message-body">
+    <main class="message">
+      <p class="eyebrow">Message from your phone</p>
+      <p id="text" class="message-text"></p>
+      <div class="row between">
+        <span id="time" class="small muted"></span>
+        <button id="ok" class="btn primary" type="button">OK</button>
+      </div>
+    </main>
+    <script src="message.js"></script>
+  </body>
+</html>

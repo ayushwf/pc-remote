@@ -1,0 +1,34 @@
+# Render Blueprint: the PC Remote server (Docker) + a managed PostgreSQL database.
+# In Render: New > Blueprint > pick this repository. See README.md, "Deploy on Render".
+#
+# The app's public address (https://<name>.onrender.com) is read from RENDER_EXTERNAL_URL.
+# With a custom domain, also set WEB_ORIGIN=https://your.domain in the dashboard.
+services:
+  - type: web
+    name: pc-remote
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pc-remote-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SERVE_WEB
+        value: "true"
+      # Requests reach the app through Render's proxy.
+      - key: TRUST_PROXY
+        value: "true"
+
+databases:
+  - name: pc-remote-db
+    databaseName: pcremote
+    user: pcremote
+    postgresMajorVersion: "17"
+    # Only Render services can connect (no access from the internet).
+    ipAllowList: []

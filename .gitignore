@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Build output (server/dist, web/dist, agent/dist, ...)
+dist/
+web/dev-dist/
+agent/release/
+*.tsbuildinfo
+coverage/
+
+# Generated code (recreated by `npm install` / `prisma generate`)
+server/src/generated/
+
+# Secrets and local environment. Only the *.example templates are committed.
+.env
+.env.*
+!.env.example
+*.env
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local databases (SQLite dev database and its journal files)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Test and scratch folders
+**/.tmp/
+
+# Logs
+*.log
+
+# Local tool settings
+.claude/settings.local.json
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

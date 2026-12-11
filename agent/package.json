@@ -1,0 +1,33 @@
+{
+  "name": "@pc-remote/agent",
+  "productName": "PC Remote",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PC Remote desktop agent: lets you control this PC from your phone.",
+  "author": "PC Remote contributors",
+  "license": "MIT",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:prod": "node scripts/build.mjs --production",
+    "dev": "node scripts/build.mjs && electron .",
+    "dev:delayed": "node scripts/build.mjs && node scripts/wait-for-server.mjs && electron .",
+    "dist": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml",
+    "dist:win": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml --win nsis",
+    "dist:mac": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml --mac",
+    "dist:linux": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml --linux",
+    "typecheck": "tsc -p tsconfig.json && tsc -p src/renderer/tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@pc-remote/shared": "1.0.0",
+    "@types/qrcode": "1.5.6",
+    "@types/ws": "8.18.2",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "qrcode": "1.5.4",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  }
+}

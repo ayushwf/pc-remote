@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+    <title>PC Remote</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="notice-body">
+    <main class="notice" role="alertdialog" aria-labelledby="title">
+      <p class="eyebrow">PC Remote</p>
+      <p class="notice-badge" id="dry-run" hidden>Dry-run mode: nothing will actually happen</p>
+      <h1 id="title"><span id="count"></span></h1>
+      <p class="muted">Requested from your phone.</p>
+      <div class="notice-actions">
+        <button id="cancel" class="btn secondary" type="button">Cancel</button>
+        <button id="now" class="btn danger" type="button">Now</button>
+      </div>
+    </main>
+    <script src="notice.js"></script>
+  </body>
+</html>

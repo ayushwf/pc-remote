@@ -1,0 +1,55 @@
+{
+  "name": "pc-remote",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Control your PC from your phone, from anywhere: relay server, desktop agent and installable phone web app.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "agent",
+    "web"
+  ],
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,web,agent -c blue,magenta,green \"npm run dev -w @pc-remote/server\" \"npm run dev -w @pc-remote/web\" \"npm run dev:delayed -w @pc-remote/agent\"",
+    "dev:core": "concurrently -k -n server,web -c blue,magenta \"npm run dev -w @pc-remote/server\" \"npm run dev -w @pc-remote/web\"",
+    "dev:server": "npm run dev -w @pc-remote/server",
+    "dev:web": "npm run dev -w @pc-remote/web",
+    "dev:agent": "npm run dev -w @pc-remote/agent",
+    "build": "npm run build -w @pc-remote/server && npm run build -w @pc-remote/web && npm run build -w @pc-remote/agent",
+    "start": "npm run start -w @pc-remote/server",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "npm run typecheck --workspaces && tsc -p e2e/tsconfig.json && tsc -p scripts/tsconfig.json",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "npm run test --workspaces",
+    "test:e2e": "tsx e2e/run.ts",
+    "db:migrate": "npm run db:migrate -w @pc-remote/server",
+    "agent:dist:win": "npm run dist:win -w @pc-remote/agent",
+    "icons": "tsx scripts/generate-icons.ts",
+    "agent:sim": "tsx scripts/simulated-agent.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "concurrently": "10.1.0",
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "argon2@0.45.2": true,
+    "prisma@7.10.1": true,
+    "better-sqlite3@12.11.1": true,
+    "electron-winstaller@5.4.0": true,
+    "@prisma/engines@7.10.1": true
+  }
+}

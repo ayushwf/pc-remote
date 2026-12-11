@@ -1,0 +1,68 @@
+# PC Remote on one server (VPS): the app server, PostgreSQL, and Caddy for automatic HTTPS.
+#
+#   cp deploy/docker.env.example .env      # then set DOMAIN, POSTGRES_PASSWORD and JWT_SECRET
+#   docker compose up -d --build
+#
+# DOMAIN must already point at this machine (DNS A/AAAA record), with ports 80 and 443 open.
+# See README.md, "Deploy on a VPS with Docker and Caddy".
+name: pc-remote
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pcremote
+      POSTGRES_USER: pcremote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pcremote -d pcremote"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # No ports: the database is only reachable from the other containers.
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://pcremote:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/pcremote?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (32+ random characters)}
+      WEB_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
+      SERVE_WEB: "true"
+      # Exactly one proxy (Caddy) sits in front; it overwrites X-Forwarded-For with the client's address.
+      TRUST_PROXY: "1"
+    ports:
+      # Loopback only, for checks from this machine (curl http://127.0.0.1:8080/api/health).
+      # Everyone else goes through Caddy.
+      - "127.0.0.1:8080:8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:

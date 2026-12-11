@@ -1,0 +1,11 @@
+# HTTPS in front of the PC Remote server (used by docker-compose.yml).
+# Caddy gets and renews the certificate for {$DOMAIN} automatically and redirects http:// to https://.
+# Security headers (HSTS, CSP, ...) are set by the server itself.
+{$DOMAIN} {
+	# Compress pages and scripts, but never the WebSocket endpoints.
+	@notWebSocket not path /ws/*
+	encode @notWebSocket zstd gzip
+
+	# WebSocket upgrades (/ws/agent, /ws/client) are proxied automatically.
+	reverse_proxy server:8080
+}
