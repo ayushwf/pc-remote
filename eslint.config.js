@@ -56,7 +56,7 @@ export default defineConfig(
   },
   {
     // Browser code: the phone app and the agent's renderer windows.
-    files: ['web/src/**/*.{ts,tsx}', 'web/test/**/*.{ts,tsx}', 'agent/src/renderer/**/*.ts', 'agent/src/preload/**/*.ts'],
+    files: ['web/src/**/*.{ts,tsx}', 'web/test/**/*.{ts,tsx}', 'web/public/**/*.js', 'agent/src/renderer/**/*.ts', 'agent/src/preload/**/*.ts'],
     languageOptions: { globals: { ...globals.browser } },
   },
   {

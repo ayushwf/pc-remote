@@ -79,7 +79,7 @@ async function start(): Promise<void> {
   const serverUrl =
     normaliseServerUrl(settings.get().serverUrl ?? envServer ?? DEFAULT_SERVER_URL) ?? DEFAULT_SERVER_URL;
 
-  const ui = new ElectronUi({ dryRun, logger });
+  const ui = new ElectronUi({ dryRun, logger, getTheme: () => settings.get().theme });
   const service = new AgentService({
     platform,
     agentVersion: AGENT_VERSION,
@@ -102,7 +102,7 @@ async function start(): Promise<void> {
 
   const showMainWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
-      const window = createMainWindow();
+      const window = createMainWindow(settings.get().theme);
       mainWindow = window;
       window.on('close', (event) => {
         if (!quitting) {
@@ -149,7 +149,15 @@ async function start(): Promise<void> {
     ui,
     getMainWindow: () => mainWindow,
     hideMainWindow,
-    getSettings: () => ({ autoStart: settings.get().autoStart, autoStartSupported: autoStartSupported(), logFile }),
+    getSettings: () => ({
+      autoStart: settings.get().autoStart,
+      theme: settings.get().theme,
+      autoStartSupported: autoStartSupported(),
+      logFile,
+    }),
+    setTheme: (theme) => {
+      settings.update({ theme });
+    },
     setAutoStart: (enabled) => {
       settings.update({ autoStart: enabled });
       applyAutoStart(enabled, logger);

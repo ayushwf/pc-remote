@@ -1,10 +1,13 @@
 import { DEVICE_NAME_MAX_LENGTH, type DeviceDto, deviceNameSchema, firstIssueMessage } from '@pc-remote/shared';
-import { type FormEvent, useCallback, useMemo, useState } from 'react';
+import { ChevronRight, Info, Laptop, LogOut, Palette, PencilLine, Plus, Smartphone, Unlink, UserRound } from 'lucide-react';
+import { type FormEvent, useCallback, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
-import { ErrorMessage, StatusDot, TopBar } from '../components/common.tsx';
+import { ErrorMessage, OsIcon, Section, StatusDot, TopBar } from '../components/common.tsx';
 import { errorText } from '../lib/errors.ts';
 import { platformLabel, relativeTime } from '../lib/format.ts';
+import { haptics } from '../lib/haptics.ts';
+import { type Theme, useTheme } from '../lib/theme.ts';
 import { useAuth, useNow, useServices, useStore } from '../state/app.tsx';
 import { DeviceMissing } from './DevicePage.tsx';
 
@@ -47,6 +50,7 @@ function DeviceSettings({ device }: { device: DeviceDto }) {
       store.upsertDevice(updated);
       setName(updated.name);
       setSaved(true);
+      haptics.success();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -73,7 +77,12 @@ function DeviceSettings({ device }: { device: DeviceDto }) {
       <TopBar title="PC settings" back={`/devices/${device.id}`} />
       <main className="page">
         <form className="card form" onSubmit={(event) => void save(event)} noValidate>
-          <h2>Name</h2>
+          <div className="section-head">
+            <span className="section-icon" aria-hidden="true">
+              <PencilLine size={18} />
+            </span>
+            <h2>Name</h2>
+          </div>
           <label className="field">
             <span>PC name</span>
             <input
@@ -91,13 +100,12 @@ function DeviceSettings({ device }: { device: DeviceDto }) {
               Name saved.
             </p>
           ) : null}
-          <button type="submit" className="btn primary wide" disabled={saving || name.trim() === device.name}>
+          <button type="submit" className="btn primary wide" disabled={saving || name.trim() === device.name} data-haptic>
             {saving ? 'Saving…' : 'Save name'}
           </button>
         </form>
 
-        <section className="card">
-          <h2>Details</h2>
+        <Section icon={<Info size={18} />} title="Details">
           <dl className="details">
             <dt>Status</dt>
             <dd>
@@ -116,18 +124,17 @@ function DeviceSettings({ device }: { device: DeviceDto }) {
             <dt>Paired</dt>
             <dd>{formatDate(device.pairedAt)}</dd>
           </dl>
-        </section>
+        </Section>
 
-        <section className="card danger-zone">
-          <h2>Unpair this PC</h2>
+        <Section icon={<Unlink size={18} />} title="Unpair this PC" className="danger-zone">
           <p className="muted">
             The PC is disconnected and signed out of PC Remote right away, and its access is revoked. To control it again,
             sign in on the PC and pair it again.
           </p>
-          <button type="button" className="btn danger wide" onClick={() => setConfirmUnpair(true)}>
+          <button type="button" className="btn danger wide" onClick={() => setConfirmUnpair(true)} data-haptic>
             Unpair {device.name}
           </button>
-        </section>
+        </Section>
       </main>
       <ConfirmDialog
         open={confirmUnpair}
@@ -142,7 +149,29 @@ function DeviceSettings({ device }: { device: DeviceDto }) {
   );
 }
 
-// ----- App settings: account and sessions -----------------------------------------------
+// ----- App settings: account, appearance and sessions ----------------------------------
+
+const THEMES: { value: Theme; label: string }[] = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
+];
+
+function AppearanceSection() {
+  const [theme, setTheme] = useTheme();
+  const name = useId();
+  return (
+    <Section icon={<Palette size={18} />} title="Appearance">
+      <fieldset className="segmented" aria-label="Theme">
+        {THEMES.map((option) => (
+          <label key={option.value} className={theme === option.value ? 'selected' : ''}>
+            <input type="radio" name={name} value={option.value} checked={theme === option.value} onChange={() => setTheme(option.value)} />
+            {option.label}
+          </label>
+        ))}
+      </fieldset>
+    </Section>
+  );
+}
 
 export function SettingsPage() {
   const { api } = useServices();
@@ -181,36 +210,39 @@ export function SettingsPage() {
     <>
       <TopBar title="Settings" back="/" />
       <main className="page">
-        <section className="card">
-          <h2>Account</h2>
-          <p className="muted">Signed in as</p>
-          <p className="account-email">{user?.email}</p>
-        </section>
+        <Section icon={<UserRound size={18} />} title="Account">
+          <div>
+            <p className="muted small">Signed in as</p>
+            <p className="account-email">{user?.email}</p>
+          </div>
+        </Section>
 
-        <section className="card">
-          <h2>My PCs</h2>
+        <AppearanceSection />
+
+        <Section icon={<Laptop size={18} />} title="My PCs">
           {devices.length === 0 ? (
             <p className="muted">No PCs paired yet.</p>
           ) : (
             <ul className="settings-list">
               {devices.map((device) => (
                 <li key={device.id}>
-                  <Link to={`/devices/${device.id}/settings`} className="settings-row">
+                  <Link to={`/devices/${device.id}/settings`} className="settings-row" data-haptic>
+                    <OsIcon platform={device.platform} size={18} />
+                    <span className="grow">{device.name}</span>
                     <StatusDot online={device.online} paused={device.paused} />
-                    <span>{device.name}</span>
-                    <span className="muted small">Rename or unpair ›</span>
+                    <span className="muted small">Rename or unpair</span>
+                    <ChevronRight size={16} className="chevron" aria-hidden="true" />
                   </Link>
                 </li>
               ))}
             </ul>
           )}
-          <Link to="/pair" className="btn secondary wide">
-            Pair a PC
+          <Link to="/pair" className="btn secondary wide" data-haptic>
+            <Plus size={18} aria-hidden="true" /> Pair a PC
           </Link>
-        </section>
+        </Section>
 
-        <section className="card">
-          <h2>Sessions</h2>
+        <Section icon={<LogOut size={18} />} title="Sessions">
           <ErrorMessage>{error}</ErrorMessage>
           <button type="button" className="btn secondary wide" onClick={() => void logout()} disabled={busy !== null}>
             {busy === 'logout' ? 'Logging out…' : 'Log out'}
@@ -221,15 +253,14 @@ export function SettingsPage() {
           <p className="hint">
             Signs this account out on every phone and browser. Your PCs stay paired and connected.
           </p>
-        </section>
+        </Section>
 
-        <section className="card">
-          <h2>Install on your phone</h2>
+        <Section icon={<Smartphone size={18} />} title="Install on your phone">
           <p className="muted">
             Use your browser&apos;s <strong>Add to Home Screen</strong> or <strong>Install app</strong> option to open PC
             Remote like a regular app.
           </p>
-        </section>
+        </Section>
       </main>
       <ConfirmDialog
         open={confirmAll}

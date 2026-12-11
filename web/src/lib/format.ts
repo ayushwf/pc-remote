@@ -24,6 +24,14 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
+/** "12.7 of 15.1 GB" (or "512 MB of 1.2 GB" when the units differ). */
+export function formatUsage(usedBytes: number, totalBytes: number): string {
+  const used = formatBytes(usedBytes);
+  const total = formatBytes(totalBytes);
+  const usedUnit = used.split(' ')[1];
+  return usedUnit && usedUnit === total.split(' ')[1] ? `${used.split(' ')[0]} of ${total}` : `${used} of ${total}`;
+}
+
 export function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3600);

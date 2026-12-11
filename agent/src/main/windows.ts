@@ -10,7 +10,10 @@ export function hardenWindow(window: BrowserWindow): void {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
 }
 
-export function createMainWindow(): BrowserWindow {
+/** Window background before the page paints (matches the theme, so there is no flash). */
+export const WINDOW_BACKGROUND = { dark: '#05060b', light: '#f2f4fb' } as const;
+
+export function createMainWindow(theme: 'dark' | 'light' = 'dark'): BrowserWindow {
   const window = new BrowserWindow({
     width: 440,
     height: 740,
@@ -18,7 +21,7 @@ export function createMainWindow(): BrowserWindow {
     minHeight: 560,
     show: false,
     title: 'PC Remote',
-    backgroundColor: '#0f172a',
+    backgroundColor: WINDOW_BACKGROUND[theme],
     autoHideMenuBar: true,
     icon: paths.appIcon,
     webPreferences: {

@@ -1,6 +1,7 @@
 /** Main window: sign in, name the PC, pair with the phone, then status and settings. */
+import { Activity, Check, Laptop, PencilLine, RefreshCw, SlidersHorizontal, Smartphone, X } from 'lucide';
 import type { AgentSnapshot, IpcResult, PairingInfo, UiSettings } from '../contract.ts';
-import { byId, formatCountdown, formatTime, h } from './dom.ts';
+import { applyTheme, brandMark, byId, formatCountdown, formatTime, h, icon, type Theme } from './dom.ts';
 
 const api = window.pcRemote;
 const root = byId('app');
@@ -49,9 +50,19 @@ function brand(subtitle?: string): HTMLElement {
   return h(
     'header',
     { class: 'brand' },
-    h('img', { class: 'brand-logo', attrs: { src: '../assets/icon.png', alt: '' } }),
-    h('div', {}, h('h1', { text: 'PC Remote' }), subtitle ? h('p', { class: 'muted', text: subtitle }) : null),
+    brandMark(subtitle ? 52 : 42),
+    h(
+      'div',
+      {},
+      h('h1', {}, 'PC ', h('span', { class: 'accent', text: 'Remote' })),
+      subtitle ? h('p', { class: 'muted', text: subtitle }) : null,
+    ),
   );
+}
+
+/** Card heading with an icon tile. */
+function cardTitle(node: Parameters<typeof icon>[0], title: string): HTMLElement {
+  return h('div', { class: 'card-title' }, h('span', { class: 'card-icon' }, icon(node, 17)), h('h2', { text: title }));
 }
 
 /** Banners that apply on every screen (dry-run etc.). */
@@ -274,7 +285,7 @@ function namingScreen(initial: AgentSnapshot): Screen {
           },
         },
       },
-      h('h2', { text: 'Name this PC' }),
+      cardTitle(Laptop, 'Name this PC'),
       h('p', { class: 'muted', text: 'This is how the PC will appear on your phone. You can change it later.' }),
       h('label', { class: 'field' }, h('span', { text: 'PC name' }), name),
       error.el,
@@ -313,10 +324,15 @@ function connectScreen(): Screen {
   const qrPlaceholder = h('div', { class: 'qr placeholder' }, h('span', { class: 'spinner' }));
   const code = h('p', { class: 'code', attrs: { 'aria-live': 'polite' } });
   const expiry = h('p', { class: 'small muted center' });
+  // Widths are set through element.style (CSSOM), which the CSP allows; style="" attributes are blocked.
+  const expiryFill = h('span');
+  expiryFill.style.width = '100%';
+  const expiryBar = h('div', { class: 'expiry-bar', attrs: { 'aria-hidden': 'true' } }, expiryFill);
   const webUrl = h('span', { class: 'mono' });
   const email = h('strong');
   const status = h('div', { class: 'status-line' });
   const newCode = h('button', { class: 'btn secondary', text: 'New code', attrs: { type: 'button' } });
+  newCode.prepend(icon(RefreshCw, 16));
   let info: PairingInfo | null = null;
   let disposed = false;
 
@@ -327,8 +343,10 @@ function connectScreen(): Screen {
       expiry.textContent = 'This code has expired. Get a new code.';
       code.classList.add('expired');
       qr.classList.add('expired');
+      expiryFill.style.width = '0%';
     } else {
       expiry.textContent = `Code expires in ${formatCountdown(left)}`;
+      expiryFill.style.width = `${Math.min(100, (left / (info.ttlSeconds * 1000)) * 100)}%`;
     }
   };
   const timer = setInterval(tick, 1000);
@@ -357,15 +375,17 @@ function connectScreen(): Screen {
     h(
       'section',
       { class: 'card' },
-      h('h2', { text: 'Connect your phone' }),
+      cardTitle(Smartphone, 'Connect your phone'),
       h(
         'ol',
         { class: 'steps' },
-        h('li', {}, 'On your phone, open ', webUrl, ' and sign in as ', email, '.'),
+        // One span per step: each direct child of the grid <li> would otherwise get its own cell.
+        h('li', {}, h('span', {}, 'On your phone, open ', webUrl, ' and sign in as ', email, '.')),
         h('li', { text: 'Tap "Pair a PC", then scan this QR code or type the 6-digit code.' }),
       ),
       h('div', { class: 'qr-wrap' }, qrPlaceholder, qr),
       code,
+      expiryBar,
       expiry,
       error.el,
       h('div', { class: 'row center' }, newCode),
@@ -405,7 +425,7 @@ function pairedScreen(s: AgentSnapshot): Screen {
   const el = h(
     'main',
     { class: 'screen paired' },
-    h('div', { class: 'check', attrs: { 'aria-hidden': 'true' }, text: '✓' }),
+    h('div', { class: 'check', attrs: { 'aria-hidden': 'true' } }, icon(Check, 48)),
     h('h2', { text: 'Paired' }),
     h('p', { text: `You can now control ${s.deviceName ?? 'this PC'} from your phone.` }),
     h('p', { class: 'muted', text: 'PC Remote keeps running in the system tray.' }),
@@ -432,6 +452,7 @@ function homeScreen(): Screen {
   const extraBanners = h('div', { class: 'banners' });
   const pill = h('div');
   const nameText = h('h2', { class: 'device-name' });
+  const nameIcon = h('span', { class: 'card-icon' }, icon(PencilLine, 17));
   const error = errorBox();
 
   // Rename
@@ -472,9 +493,9 @@ function homeScreen(): Screen {
   const nameRow = h(
     'div',
     { class: 'row between' },
-    nameText,
+    h('div', { class: 'row' }, nameIcon, nameText),
     h('button', {
-      class: 'link',
+      class: 'btn ghost small',
       text: 'Rename',
       attrs: { type: 'button' },
       on: {
@@ -497,6 +518,30 @@ function homeScreen(): Screen {
     void api.setAutoStart(checked).then(() => refreshSettings());
   });
   const autoStartNote = h('p', { class: 'small muted', attrs: { hidden: true } });
+
+  // Appearance: dark (default) or light, saved on this PC and used by every PC Remote window.
+  const themeButtons = (['dark', 'light'] as const).map((value) =>
+    h('button', {
+      text: value === 'dark' ? 'Dark' : 'Light',
+      attrs: { type: 'button', 'aria-pressed': 'false', 'data-theme-option': value },
+      on: {
+        click: () => {
+          applyTheme(value);
+          markTheme(value);
+          void api.setTheme(value);
+        },
+      },
+    }),
+  );
+  const markTheme = (theme: Theme) => {
+    for (const button of themeButtons) button.setAttribute('aria-pressed', String(button.dataset.themeOption === theme));
+  };
+  const appearance = h(
+    'div',
+    { class: 'setting-row' },
+    h('span', { class: 'toggle-text' }, h('strong', { text: 'Appearance' }), h('span', { class: 'small muted', text: 'Also used for notices and messages.' })),
+    h('div', { class: 'segmented', attrs: { role: 'group', 'aria-label': 'Theme' } }, ...themeButtons),
+  );
 
   const activity = h('ul', { class: 'activity' });
 
@@ -542,8 +587,8 @@ function homeScreen(): Screen {
     banners.el,
     extraBanners,
     h('section', { class: 'card' }, nameRow, renameForm, accountLine, phoneLine, error.el),
-    h('section', { class: 'card settings' }, pause.el, autoStart.el, autoStartNote),
-    h('section', { class: 'card' }, h('h3', { text: 'Recent activity' }), activity),
+    h('section', { class: 'card settings' }, cardTitle(SlidersHorizontal, 'Settings'), pause.el, autoStart.el, autoStartNote, appearance),
+    h('section', { class: 'card' }, cardTitle(Activity, 'Recent activity'), activity),
     h(
       'footer',
       { class: 'row between' },
@@ -559,6 +604,7 @@ function homeScreen(): Screen {
 
   const refreshSettings = async () => {
     settings = await api.getSettings();
+    markTheme(settings.theme);
     autoStart.input.checked = settings.autoStart;
     autoStart.input.disabled = !settings.autoStartSupported;
     autoStartNote.hidden = settings.autoStartSupported;
@@ -598,7 +644,7 @@ function homeScreen(): Screen {
               h(
                 'li',
                 { class: entry.success ? 'ok' : 'fail' },
-                h('span', { class: 'icon', text: entry.success ? '✓' : '✕', attrs: { 'aria-label': entry.success ? 'Succeeded' : 'Failed' } }),
+                h('span', { class: 'icon', attrs: { role: 'img', 'aria-label': entry.success ? 'Succeeded' : 'Failed' } }, icon(entry.success ? Check : X, 15)),
                 h('span', { class: 'what' }, h('strong', { text: entry.label }), h('span', { class: 'small muted block', text: entry.message })),
                 h('time', { class: 'small muted', text: formatTime(entry.at) }),
               ),
@@ -680,6 +726,10 @@ api.onPaired(() => {
 });
 
 root.replaceChildren(loadingScreen().el);
+void api.getSettings().then((s) => {
+  settings = s;
+  applyTheme(s.theme);
+});
 void api.getState().then((initial) => {
   snapshot ??= initial;
   render();

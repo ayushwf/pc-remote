@@ -15,6 +15,7 @@ const api: PcRemoteApi = {
   rename: (name) => invoke<IpcResult>('agent:rename', name),
   setPaused: (paused) => invoke<IpcResult>('agent:set-paused', paused),
   setAutoStart: (enabled) => invoke<IpcResult>('agent:set-auto-start', enabled),
+  setTheme: (theme) => invoke<IpcResult>('agent:set-theme', theme),
   setServerUrl: (url) => invoke<IpcResult<string>>('agent:set-server-url', url),
   signOut: () => invoke<IpcResult<{ warning: string | null }>>('agent:sign-out'),
   cancelShutdown: () => invoke<IpcResult>('agent:cancel-shutdown'),

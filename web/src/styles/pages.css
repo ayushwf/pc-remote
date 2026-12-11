@@ -1,0 +1,433 @@
+/* Page-specific layouts. */
+
+/* ----- splash and connection error ---------------------------------------------------------- */
+
+.splash {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+  padding: 24px;
+  text-align: center;
+}
+
+.splash .brand-mark {
+  animation: pop-in 0.5s var(--ease-spring) both;
+}
+
+/* ----- sign in / sign up ------------------------------------------------------------------- */
+
+.auth-page {
+  min-height: 100dvh;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: calc(40px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 22px;
+}
+
+.auth-corner {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  right: 10px;
+  z-index: 5;
+}
+
+.auth-brand {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  animation: rise-in 0.6s var(--ease-out) backwards;
+}
+
+.auth-brand h1 {
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+}
+
+.auth-brand p {
+  color: var(--text-2);
+  max-width: 300px;
+}
+
+.auth-page .card {
+  animation: rise-in 0.6s 80ms var(--ease-out) backwards;
+}
+
+.auth-switch {
+  text-align: center;
+  color: var(--text-2);
+  animation: fade-in 0.6s 200ms both;
+}
+
+.auth-switch a {
+  font-weight: 650;
+}
+
+.feature-strip {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  color: var(--text-3);
+  font-size: 12.5px;
+  animation: fade-in 0.8s 250ms both;
+}
+
+.feature-strip span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ----- dashboard ------------------------------------------------------------------------------ */
+
+.dashboard-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 2px 0;
+}
+
+.dashboard-hero h1 {
+  font-size: 28px;
+}
+
+.dashboard-hero p {
+  color: var(--text-2);
+  margin-top: 4px;
+}
+
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.device-list li {
+  animation: rise-in 0.5s var(--ease-out) backwards;
+}
+
+.device-list li:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.device-list li:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.device-list li:nth-child(n + 4) {
+  animation-delay: 180ms;
+}
+
+.device-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--highlight);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  color: inherit;
+  text-decoration: none;
+  transition:
+    transform 0.15s ease,
+    border-color 0.25s ease,
+    box-shadow 0.3s ease;
+}
+
+.device-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+
+.device-card:active {
+  transform: scale(0.985);
+}
+
+.os-badge {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--gradient-soft);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.os-badge .dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 13px;
+  height: 13px;
+  border: 2.5px solid var(--surface-solid);
+}
+
+.device-card-body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.device-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.device-card-title strong {
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-card .meta {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.device-card .stats-line {
+  font-size: 12.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-bars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.mini-bars .bar {
+  height: 4px;
+}
+
+.chevron {
+  color: var(--text-3);
+}
+
+/* ----- device control panel ----------------------------------------------------------------- */
+
+.device-layout {
+  width: 100%;
+  max-width: var(--page-max);
+  margin: 0 auto;
+}
+
+.device-hero .hero-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.device-hero .hero-title {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.device-hero .hero-title strong {
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.uptime-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.power-card {
+  background:
+    radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--violet) 16%, transparent), transparent 60%),
+    var(--surface);
+}
+
+.power-card .hint {
+  text-align: center;
+}
+
+.section-stack {
+  display: grid;
+  gap: 16px;
+}
+
+/* ----- pairing ----------------------------------------------------------------------------------- */
+
+.code-input {
+  text-align: center;
+  font-size: 30px !important;
+  font-weight: 750;
+  letter-spacing: 0.34em;
+  font-variant-numeric: tabular-nums;
+  padding-left: calc(14px + 0.34em) !important;
+  min-height: 64px !important;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.success {
+  text-align: center;
+}
+
+.success-art {
+  width: 84px;
+  height: 84px;
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--success-bg);
+  color: var(--success);
+  box-shadow: 0 0 0 10px color-mix(in srgb, var(--success) 8%, transparent);
+  animation: confirm-pop 0.6s var(--ease-spring) both;
+}
+
+/* ----- settings ---------------------------------------------------------------------------------- */
+
+.settings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  color: inherit;
+  text-decoration: none;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: border-color 0.2s ease, transform 0.12s ease;
+}
+
+.settings-row:hover {
+  border-color: var(--border-strong);
+}
+
+.settings-row:active {
+  transform: scale(0.99);
+}
+
+.settings-row .grow {
+  flex: 1;
+  min-width: 0;
+  font-weight: 620;
+}
+
+.account-email {
+  font-size: 17px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.danger-zone {
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+}
+
+.stack {
+  display: grid;
+  gap: 10px;
+}
+
+/* ----- wider screens ------------------------------------------------------------------------- */
+
+@media (min-width: 720px) {
+  .page {
+    padding-top: 24px;
+  }
+
+  .power-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .page.device-page {
+    max-width: 1120px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .page.device-page > .span-all {
+    grid-column: 1 / -1;
+  }
+
+  /* The top bar lines up with the wider two-column control panel. */
+  .route-view:has(.device-page) .topbar-inner {
+    max-width: 1120px;
+  }
+}

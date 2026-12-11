@@ -18,6 +18,7 @@ export interface IpcDeps {
   hideMainWindow: () => void;
   getSettings: () => UiSettings;
   setAutoStart: (enabled: boolean) => void;
+  setTheme: (theme: 'dark' | 'light') => void;
   setServerUrl: (url: string) => string;
   openLogs: () => void;
 }
@@ -36,7 +37,7 @@ export function qrDataUrl(value: string): Promise<string> {
     errorCorrectionLevel: 'M',
     margin: 1,
     width: 280,
-    color: { dark: '#0f172aff', light: '#ffffffff' },
+    color: { dark: '#0b0f1fff', light: '#ffffffff' },
   });
 }
 
@@ -96,6 +97,10 @@ export function registerIpc(deps: IpcDeps): void {
   });
   handle('agent:set-auto-start', z.boolean(), (enabled) => {
     deps.setAutoStart(enabled);
+    return null;
+  });
+  handle('agent:set-theme', z.enum(['dark', 'light']), (theme) => {
+    deps.setTheme(theme);
     return null;
   });
   handle('agent:set-server-url', text(2048), (url) => deps.setServerUrl(url));

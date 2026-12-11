@@ -4,7 +4,7 @@ import { BrowserWindow, desktopCapturer, Notification, screen } from 'electron';
 import type { MessageInfo, NoticeInfo } from '../contract.ts';
 import type { AgentUi, Logger, PowerAction, ScreenCapture } from '../core/types.ts';
 import { paths } from './paths.ts';
-import { hardenWindow } from './windows.ts';
+import { hardenWindow, WINDOW_BACKGROUND } from './windows.ts';
 
 const MAX_MESSAGE_WINDOWS = 5;
 const MAX_CAPTURE_WIDTH = 1920;
@@ -19,8 +19,12 @@ export class ElectronUi implements AgentUi {
   private readonly messages = new Map<number, { info: MessageInfo; window: BrowserWindow }>();
 
   constructor(
-    private readonly options: { dryRun: boolean; logger: Logger },
+    private readonly options: { dryRun: boolean; logger: Logger; getTheme?: () => 'dark' | 'light' },
   ) {}
+
+  private theme(): 'dark' | 'light' {
+    return this.options.getTheme?.() ?? 'dark';
+  }
 
   // ----- lookups used by the IPC layer ---------------------------------------
 
@@ -52,7 +56,7 @@ export class ElectronUi implements AgentUi {
         alwaysOnTop: true,
         center: true,
         title: 'PC Remote',
-        backgroundColor: '#0f172a',
+        backgroundColor: WINDOW_BACKGROUND[this.theme()],
         webPreferences: {
           preload: paths.noticePreload,
           contextIsolation: true,
@@ -79,7 +83,7 @@ export class ElectronUi implements AgentUi {
       const onAbort = () => finish(false);
       signal.addEventListener('abort', onAbort, { once: true });
       this.notices.set(id, {
-        info: { action, seconds, deadline: Date.now() + seconds * 1000, dryRun: this.options.dryRun },
+        info: { action, seconds, deadline: Date.now() + seconds * 1000, dryRun: this.options.dryRun, theme: this.theme() },
         respond: finish,
       });
       window.on('closed', () => finish(false));
@@ -108,7 +112,7 @@ export class ElectronUi implements AgentUi {
         alwaysOnTop: true,
         center: true,
         title: 'Message from your phone',
-        backgroundColor: '#0f172a',
+        backgroundColor: WINDOW_BACKGROUND[this.theme()],
         autoHideMenuBar: true,
         webPreferences: {
           preload: paths.messagePreload,
@@ -121,7 +125,7 @@ export class ElectronUi implements AgentUi {
       hardenWindow(window);
       window.removeMenu();
       const id = window.webContents.id;
-      this.messages.set(id, { info: { text, receivedAt: Date.now() }, window });
+      this.messages.set(id, { info: { text, receivedAt: Date.now(), theme: this.theme() }, window });
       window.on('closed', () => this.messages.delete(id));
       window.once('ready-to-show', () => {
         window.show();

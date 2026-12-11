@@ -14,11 +14,47 @@ import {
   type SystemStatus,
   VOLUME_STEP_DEFAULT,
 } from '@pc-remote/shared';
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import {
+  AppWindow,
+  Camera,
+  CircleCheck,
+  CircleExclamationPoint,
+  CircleX,
+  Clock,
+  ExternalLink,
+  Headphones,
+  Info,
+  Lock,
+  LogOut,
+  Moon,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Settings,
+  ShieldCheck,
+  TriangleExclamationPoint,
+  Volume1,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
-import { CommandStatusBadge, ErrorMessage, LiveIndicator, Spinner, StatusDot, TopBar } from '../components/common.tsx';
-import { Icon, type IconName } from '../components/Icon.tsx';
+import {
+  CommandStatusBadge,
+  EmptyState,
+  ErrorMessage,
+  LiveIndicator,
+  OsIcon,
+  Section,
+  Spinner,
+  StatusPill,
+  TopBar,
+} from '../components/common.tsx';
+import { batteryTone, Gauge, loadTone } from '../components/Gauge.tsx';
+import { HoldButton } from '../components/HoldButton.tsx';
 import { errorText } from '../lib/errors.ts';
 import {
   commandLabel,
@@ -26,10 +62,12 @@ import {
   formatBytes,
   formatPercent,
   formatUptime,
+  formatUsage,
   platformLabel,
   relativeTime,
   timeOfDay,
 } from '../lib/format.ts';
+import { haptics } from '../lib/haptics.ts';
 import { useNow, useServices, useStore } from '../state/app.tsx';
 
 const NO_COMMANDS: CommandDto[] = [];
@@ -56,7 +94,6 @@ function lastVolumeOf(commands: CommandDto[]): { level: number | null; muted: bo
   }
   return null;
 }
-type PowerDialog = 'shutdown' | 'restart' | 'log_off' | null;
 
 /** Wrapper that resolves the device from the URL; the control panel needs a device. */
 export function DevicePage() {
@@ -74,13 +111,17 @@ export function DeviceMissing() {
       <TopBar title="PC" back="/" />
       <main className="page">
         {loaded ? (
-          <section className="card">
-            <h2>PC not found</h2>
+          <EmptyState
+            icon={<CircleX size={38} />}
+            title="PC not found"
+            action={
+              <Link to="/" className="btn primary wide">
+                Back to my PCs
+              </Link>
+            }
+          >
             <p className="muted">It may have been unpaired.</p>
-            <Link to="/" className="btn primary wide">
-              Back to my PCs
-            </Link>
-          </section>
+          </EmptyState>
         ) : loadError ? (
           <ErrorMessage>{loadError}</ErrorMessage>
         ) : (
@@ -93,47 +134,46 @@ export function DeviceMissing() {
   );
 }
 
-function ActionButton({
+/** A simple tap action (sleep, lock, volume, …). */
+function Tile({
   icon,
   label,
+  sub,
   onClick,
   disabled,
-  tone = 'default',
   ariaLabel,
 }: {
-  icon: IconName;
+  icon: ReactNode;
   label: string;
+  sub?: string;
   onClick: () => void;
   disabled?: boolean;
-  tone?: 'default' | 'danger';
   ariaLabel?: string;
 }) {
   return (
-    <button type="button" className={`action ${tone}`} onClick={onClick} disabled={disabled} aria-label={ariaLabel}>
-      <Icon name={icon} size={28} />
+    <button
+      type="button"
+      className="tile"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={ariaLabel ?? (sub ? label : undefined)}
+      data-haptic
+    >
+      {icon}
       <span>{label}</span>
+      {sub ? <span className="tile-sub">{sub}</span> : null}
     </button>
   );
 }
 
-function Bar({ percent }: { percent: number | null }) {
-  const value = percent === null ? 0 : Math.max(0, Math.min(100, percent));
-  const level = value >= 90 ? 'high' : value >= 70 ? 'mid' : 'low';
+/** A large tap tile in the Power section (sleep, lock). */
+function PowerTapTile({ icon, label, sub, onClick, disabled }: { icon: ReactNode; label: string; sub: string; onClick: () => void; disabled: boolean }) {
   return (
-    <div className="bar" aria-hidden="true">
-      <span className={`bar-fill ${level}`} style={{ width: `${value}%` }} />
-    </div>
-  );
-}
-
-function Stat({ label, value, sub, percent }: { label: string; value: string; sub?: string; percent?: number | null }) {
-  return (
-    <div className="stat">
-      <span className="stat-label">{label}</span>
-      <strong className="stat-value">{value}</strong>
-      {percent !== undefined ? <Bar percent={percent} /> : null}
-      {sub ? <span className="stat-sub">{sub}</span> : null}
-    </div>
+    <button type="button" className="power-tile" onClick={onClick} disabled={disabled} aria-label={label} data-haptic>
+      <span className="tile-icon">{icon}</span>
+      <span className="tile-label">{label}</span>
+      <span className="tile-sub">{sub}</span>
+    </button>
   );
 }
 
@@ -144,29 +184,165 @@ function batteryText(stats: SystemStats | null): { value: string; sub?: string }
   return { value: formatPercent(stats.battery.percent), ...(sub ? { sub } : {}) };
 }
 
-function StatsGrid({ stats, online }: { stats: SystemStats | null; online: boolean }) {
+function StatsGauges({ stats, online }: { stats: SystemStats | null; online: boolean }) {
   const battery = batteryText(stats);
   return (
-    <div className={`stats${online ? '' : ' stale'}`} aria-label={online ? 'Live status' : 'Last known status'}>
-      <Stat label="CPU" value={formatPercent(stats?.cpuPercent)} percent={stats?.cpuPercent ?? null} />
-      <Stat
-        label="RAM"
-        value={formatPercent(stats?.memoryPercent)}
-        percent={stats?.memoryPercent ?? null}
-        {...(stats ? { sub: `${formatBytes(stats.memoryUsedBytes)} of ${formatBytes(stats.memoryTotalBytes)}` } : {})}
-      />
-      <Stat label="Battery" value={battery.value} {...(battery.sub ? { sub: battery.sub } : {})} />
-      <Stat label="Uptime" value={stats ? formatUptime(stats.uptimeSeconds) : '–'} />
+    <div className={online ? 'stats' : 'stats stale'} aria-label={online ? 'Live status' : 'Last known status'}>
+      <div className="gauges">
+        <Gauge label="CPU" percent={stats?.cpuPercent ?? null} display={formatPercent(stats?.cpuPercent)} tone={loadTone(stats?.cpuPercent)} />
+        <Gauge
+          label="RAM"
+          percent={stats?.memoryPercent ?? null}
+          display={formatPercent(stats?.memoryPercent)}
+          sub={stats ? formatUsage(stats.memoryUsedBytes, stats.memoryTotalBytes) : undefined}
+          tone={loadTone(stats?.memoryPercent)}
+        />
+        <Gauge
+          label="Battery"
+          percent={stats?.battery?.percent ?? null}
+          display={battery.value}
+          sub={battery.sub}
+          tone={batteryTone(stats?.battery?.percent, stats?.battery?.charging)}
+        />
+      </div>
+      <div className="hero-strip">
+        <span className="uptime-chip">
+          <Clock size={14} aria-hidden="true" /> Up <span>{stats ? formatUptime(stats.uptimeSeconds) : '–'}</span>
+        </span>
+      </div>
     </div>
+  );
+}
+
+function DeviceHero({ device, now }: { device: DeviceDto; now: number }) {
+  const paused = device.online && device.paused;
+  return (
+    <section className="card device-hero span-all" aria-label="Status">
+      <div className="hero-top">
+        <span className="os-badge">
+          <OsIcon platform={device.platform} size={26} />
+        </span>
+        <div className="hero-title">
+          <strong>{device.name}</strong>
+          <span className="hero-meta">
+            {platformLabel(device.platform)}
+            {device.osVersion ? ` · ${device.osVersion}` : ''}
+          </span>
+        </div>
+        <StatusPill online={device.online} paused={device.paused}>
+          {device.online ? (device.paused ? 'Paused' : 'Online') : `Seen ${relativeTime(device.lastSeenAt, now)}`}
+        </StatusPill>
+      </div>
+      <StatsGauges stats={device.stats} online={device.online} />
+      {!device.online ? (
+        <p className="notice warn">
+          <TriangleExclamationPoint size={16} aria-hidden="true" />
+          <span>
+            This PC is offline. A command waits up to {COMMAND_TTL_SECONDS} seconds for it to come online; after that it
+            expires and never runs.
+          </span>
+        </p>
+      ) : null}
+      {paused ? (
+        <p className="notice warn">
+          <TriangleExclamationPoint size={16} aria-hidden="true" />
+          <span>Remote control is paused on this PC. It can be resumed from the PC Remote window or tray icon on the PC.</span>
+        </p>
+      ) : null}
+      {device.dryRun ? (
+        <p className="notice info">
+          <Info size={16} aria-hidden="true" />
+          <span>Dry-run mode: this PC logs what it would do instead of doing it (development build).</span>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function delayLabel(seconds: ShutdownDelaySeconds): string {
+  return seconds === 0 ? 'Now' : `In ${seconds / 60} min`;
+}
+
+function PowerSection({ disabled, send }: { disabled: boolean; send: Send }) {
+  const [delay, setDelay] = useState<ShutdownDelaySeconds>(0);
+  const groupName = useId();
+  return (
+    <Section icon={<Power size={18} />} title="Power" className="power-card span-all">
+      <fieldset className="segmented" aria-label="When to shut down">
+        {SHUTDOWN_DELAYS_SECONDS.map((seconds) => (
+          <label key={seconds} className={delay === seconds ? 'selected' : ''}>
+            <input type="radio" name={groupName} value={seconds} checked={delay === seconds} onChange={() => setDelay(seconds)} />
+            {delayLabel(seconds)}
+          </label>
+        ))}
+      </fieldset>
+      <div className="power-grid">
+        <HoldButton
+          label="Shut down"
+          sublabel={delay === 0 ? 'Hold to confirm' : `Hold · in ${delay / 60} min`}
+          icon={<Power size={26} aria-hidden="true" />}
+          disabled={disabled}
+          onConfirm={() => void send({ type: 'shutdown', params: { delaySeconds: delay } })}
+        />
+        <HoldButton
+          label="Restart"
+          icon={<RotateCcw size={26} aria-hidden="true" />}
+          disabled={disabled}
+          onConfirm={() => void send({ type: 'restart', params: {} })}
+        />
+        <PowerTapTile
+          label="Sleep"
+          sub="Tap"
+          icon={<Moon size={26} aria-hidden="true" />}
+          disabled={disabled}
+          onClick={() => void send({ type: 'sleep', params: {} })}
+        />
+        <PowerTapTile
+          label="Lock"
+          sub="Tap"
+          icon={<Lock size={26} aria-hidden="true" />}
+          disabled={disabled}
+          onClick={() => void send({ type: 'lock', params: {} })}
+        />
+      </div>
+      <div className="power-secondary">
+        <HoldButton
+          compact
+          label="Log off"
+          icon={<LogOut size={20} aria-hidden="true" />}
+          disabled={disabled}
+          onConfirm={() => void send({ type: 'log_off', params: {} })}
+        />
+        <button
+          type="button"
+          className="power-tile"
+          disabled={disabled}
+          aria-label="Cancel shutdown"
+          onClick={() => void send({ type: 'cancel_shutdown', params: {} })}
+          data-haptic
+        >
+          <span className="tile-icon">
+            <CircleX size={20} aria-hidden="true" />
+          </span>
+          <span className="tile-text">
+            <span className="tile-label">Cancel shutdown</span>
+            <span className="tile-sub">Stops a scheduled one</span>
+          </span>
+        </button>
+      </div>
+      <p className="hint">
+        Shut down, restart and log off show a 10-second warning with a Cancel button on the PC first.
+      </p>
+    </Section>
   );
 }
 
 function SystemDetails({ status, at }: { status: SystemStatus; at: string }) {
   const battery = batteryText(status);
   return (
-    <section className="card">
+    <div className="stack">
       <div className="card-head">
-        <h2>System details</h2>
+        <h3 className="label">System details</h3>
         <span className="muted small">as of {timeOfDay(at)}</span>
       </div>
       <dl className="details">
@@ -198,24 +374,26 @@ function SystemDetails({ status, at }: { status: SystemStatus; at: string }) {
         </dd>
       </dl>
       {status.disks.length > 0 ? (
-        <ul className="disks" aria-label="Disks">
+        <ul className="history" aria-label="Disks">
           {status.disks.map((disk) => {
             const used = disk.totalBytes > 0 ? ((disk.totalBytes - disk.freeBytes) / disk.totalBytes) * 100 : 0;
             return (
-              <li key={disk.mount}>
-                <div className="disk-head">
+              <li key={disk.mount} className="history-item">
+                <div className="history-main">
                   <span>{disk.mount}</span>
                   <span className="muted small">
                     {formatBytes(disk.freeBytes)} free of {formatBytes(disk.totalBytes)}
                   </span>
                 </div>
-                <Bar percent={used} />
+                <span className="bar" aria-hidden="true">
+                  <span className={`bar-fill ${used >= 90 ? 'high' : used >= 75 ? 'mid' : 'low'}`} style={{ width: `${used}%` }} />
+                </span>
               </li>
             );
           })}
         </ul>
       ) : null}
-    </section>
+    </div>
   );
 }
 
@@ -279,10 +457,41 @@ function ScreenshotView({ command }: { command: CommandDto }) {
   );
 }
 
+type Tone = 'info' | 'success' | 'error' | 'warn';
+
+const TONE_ICON: Record<Tone, ReactNode> = {
+  info: <RefreshCw size={16} className="spin" aria-hidden="true" />,
+  success: <CircleCheck size={18} aria-hidden="true" />,
+  error: <CircleExclamationPoint size={18} aria-hidden="true" />,
+  warn: <TriangleExclamationPoint size={18} aria-hidden="true" />,
+};
+
+function Toast({ tone, role, onClose, children }: { tone: Tone; role: 'status' | 'alert'; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className={`toast ${tone}`} role={role} aria-live={role === 'alert' ? 'assertive' : 'polite'}>
+      <span className="toast-icon">{TONE_ICON[tone]}</span>
+      <span className="toast-text">{children}</span>
+      <button type="button" className="toast-close" onClick={onClose} aria-label="Dismiss">
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 function CommandFeedback({ command, online, onClose }: { command: CommandDto; online: boolean; onClose: () => void }) {
   const now = useNow(1000);
   const label = commandLabel(command);
-  let tone: 'info' | 'success' | 'error' | 'warn';
+  const announced = useRef<string | null>(null);
+  useEffect(() => {
+    // One haptic per final result.
+    if (!isFinalStatus(command.status) || announced.current === command.status) return;
+    announced.current = command.status;
+    if (command.status === 'succeeded') haptics.success();
+    else if (command.status === 'failed') haptics.error();
+    else haptics.warning();
+  }, [command.status]);
+
+  let tone: Tone;
   let text: string;
   switch (command.status) {
     case 'pending': {
@@ -311,12 +520,9 @@ function CommandFeedback({ command, online, onClose }: { command: CommandDto; on
       break;
   }
   return (
-    <div className={`toast ${tone}`} role="status" aria-live="polite">
-      <span>{text}</span>
-      <button type="button" className="toast-close" onClick={onClose} aria-label="Dismiss">
-        ×
-      </button>
-    </div>
+    <Toast tone={tone} role="status" onClose={onClose}>
+      {text}
+    </Toast>
   );
 }
 
@@ -335,7 +541,7 @@ function MessageForm({ disabled, send }: { disabled: boolean; send: Send }) {
     if (await send({ type: 'show_message', params: { text: parsed.data } })) setText('');
   };
   return (
-    <form className="form compact" onSubmit={(event) => void submit(event)} noValidate>
+    <form className="form" onSubmit={(event) => void submit(event)} noValidate>
       <label className="field" htmlFor={inputId}>
         <span>Show a message on the PC</span>
       </label>
@@ -348,11 +554,12 @@ function MessageForm({ disabled, send }: { disabled: boolean; send: Send }) {
         onChange={(event) => setText(event.target.value)}
       />
       <div className="form-row">
-        <span className="muted small">
+        <span className="muted tiny mono">
           {text.length}/{MESSAGE_MAX_LENGTH}
         </span>
-        <button type="submit" className="btn secondary" disabled={disabled || text.trim().length === 0}>
-          <Icon name="message" size={18} /> Send
+        <span className="spacer" />
+        <button type="submit" className="btn secondary small" disabled={disabled || text.trim().length === 0} data-haptic>
+          <Send size={16} aria-hidden="true" /> Send
         </button>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
@@ -382,7 +589,7 @@ function UrlForm({ disabled, send }: { disabled: boolean; send: Send }) {
     if (await send({ type: 'open_url', params: { url: parsed.data } })) setUrl('');
   };
   return (
-    <form className="form compact" onSubmit={(event) => void submit(event)} noValidate>
+    <form className="form" onSubmit={(event) => void submit(event)} noValidate>
       <label className="field" htmlFor={inputId}>
         <span>Open a web page on the PC</span>
       </label>
@@ -398,8 +605,8 @@ function UrlForm({ disabled, send }: { disabled: boolean; send: Send }) {
           value={url}
           onChange={(event) => setUrl(event.target.value)}
         />
-        <button type="submit" className="btn secondary" disabled={disabled || url.trim().length === 0}>
-          <Icon name="link" size={18} /> Open
+        <button type="submit" className="btn secondary" disabled={disabled || url.trim().length === 0} data-haptic>
+          <ExternalLink size={16} aria-hidden="true" /> Open
         </button>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
@@ -407,37 +614,39 @@ function UrlForm({ disabled, send }: { disabled: boolean; send: Send }) {
   );
 }
 
-function VolumeControls({ disabled, send, commands }: { disabled: boolean; send: Send; commands: CommandDto[] }) {
+function MediaSection({ disabled, send, commands }: { disabled: boolean; send: Send; commands: CommandDto[] }) {
   const sliderId = useId();
   const lastVolume = useMemo(() => lastVolumeOf(commands), [commands]);
   const [level, setLevel] = useState(50);
   return (
-    <section className="card">
-      <div className="card-head">
-        <h2>Volume</h2>
-        {lastVolume && lastVolume.level !== null ? (
-          <span className="muted small">
+    <Section
+      icon={<Headphones size={18} />}
+      title="Media"
+      aside={
+        lastVolume && lastVolume.level !== null ? (
+          <span>
             Now {lastVolume.level}%{lastVolume.muted ? ' · muted' : ''}
           </span>
-        ) : null}
-      </div>
-      <div className="action-row">
-        <ActionButton
-          icon="volumeDown"
+        ) : null
+      }
+    >
+      <div className="tile-grid">
+        <Tile
+          icon={<Volume1 size={24} aria-hidden="true" />}
           label="Down"
           ariaLabel="Volume down"
           disabled={disabled}
           onClick={() => void send({ type: 'volume_down', params: { step: VOLUME_STEP_DEFAULT } })}
         />
-        <ActionButton
-          icon="mute"
+        <Tile
+          icon={<VolumeX size={24} aria-hidden="true" />}
           label="Mute"
           ariaLabel="Mute or unmute"
           disabled={disabled}
           onClick={() => void send({ type: 'volume_mute', params: { mode: 'toggle' } })}
         />
-        <ActionButton
-          icon="volumeUp"
+        <Tile
+          icon={<Volume2 size={24} aria-hidden="true" />}
           label="Up"
           ariaLabel="Volume up"
           disabled={disabled}
@@ -465,29 +674,21 @@ function VolumeControls({ disabled, send, commands }: { disabled: boolean; send:
           onChange={(event) => setLevel(Number(event.target.value))}
         />
         <output htmlFor={sliderId}>{level}%</output>
-        <button type="submit" className="btn secondary" disabled={disabled}>
+        <button type="submit" className="btn secondary small" disabled={disabled} data-haptic>
           Set
         </button>
       </form>
-    </section>
+    </Section>
   );
 }
 
-function History({
-  commands,
-  error,
-  onView,
-}: {
-  commands: CommandDto[];
-  error: string | null;
-  onView: (commandId: string) => void;
-}) {
+function History({ commands, error, onView }: { commands: CommandDto[]; error: string | null; onView: (commandId: string) => void }) {
   return (
-    <section className="card">
-      <h2>Recent commands</h2>
+    <div className="stack">
+      <h3 className="label">Recent commands</h3>
       <ErrorMessage>{error}</ErrorMessage>
       {commands.length === 0 ? (
-        <p className="muted">No commands yet.</p>
+        <p className="muted small">No commands yet.</p>
       ) : (
         <ul className="history" aria-label="Recent commands">
           {commands.map((command) => (
@@ -509,25 +710,8 @@ function History({
           ))}
         </ul>
       )}
-    </section>
+    </div>
   );
-}
-
-const POWER_TEXT: Record<Exclude<PowerDialog, null | 'shutdown'>, { title: string; body: string; confirm: string }> = {
-  restart: {
-    title: 'Restart',
-    body: 'The PC shows a 10-second warning with a Cancel button, then restarts. Unsaved work may be lost.',
-    confirm: 'Restart',
-  },
-  log_off: {
-    title: 'Log off',
-    body: 'The PC shows a 10-second warning with a Cancel button, then signs the current user out. Unsaved work may be lost.',
-    confirm: 'Log off',
-  },
-};
-
-function delayLabel(seconds: ShutdownDelaySeconds): string {
-  return seconds === 0 ? 'Now' : `In ${seconds / 60} min`;
 }
 
 function DeviceControl({ device }: { device: DeviceDto }) {
@@ -541,8 +725,6 @@ function DeviceControl({ device }: { device: DeviceDto }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastSentId, setLastSentId] = useState<string | null>(null);
   const [toastOpen, setToastOpen] = useState(false);
-  const [dialog, setDialog] = useState<PowerDialog>(null);
-  const [delay, setDelay] = useState<ShutdownDelaySeconds>(0);
   const [shotId, setShotId] = useState<string | null>(null);
   const hasActive = commands.some((command) => !isFinalStatus(command.status));
 
@@ -589,6 +771,7 @@ function DeviceControl({ device }: { device: DeviceDto }) {
         if (request.type === 'screenshot') setShotId(command.id);
         return true;
       } catch (err) {
+        haptics.error();
         setSendError(errorText(err));
         return false;
       } finally {
@@ -598,14 +781,7 @@ function DeviceControl({ device }: { device: DeviceDto }) {
     [api, store, deviceId],
   );
 
-  const confirmPower = (request: CommandRequest) => {
-    setDialog(null);
-    void send(request);
-  };
-  const closeDialog = useCallback(() => setDialog(null), []);
-
   const latestStatus = useMemo(() => latestStatusOf(commands), [commands]);
-
   const lastSent = lastSentId ? (commands.find((c) => c.id === lastSentId) ?? null) : null;
   const shot = shotId ? (commands.find((c) => c.id === shotId) ?? null) : null;
   const paused = device.online && device.paused;
@@ -614,15 +790,12 @@ function DeviceControl({ device }: { device: DeviceDto }) {
   let toast: ReactNode = null;
   if (toastOpen && sendError) {
     toast = (
-      <div className="toast error" role="alert">
-        <span>{sendError}</span>
-        <button type="button" className="toast-close" onClick={() => setToastOpen(false)} aria-label="Dismiss">
-          ×
-        </button>
-      </div>
+      <Toast tone="error" role="alert" onClose={() => setToastOpen(false)}>
+        {sendError}
+      </Toast>
     );
   } else if (toastOpen && lastSent) {
-    toast = <CommandFeedback command={lastSent} online={device.online} onClose={() => setToastOpen(false)} />;
+    toast = <CommandFeedback key={lastSent.id} command={lastSent} online={device.online} onClose={() => setToastOpen(false)} />;
   }
 
   return (
@@ -633,88 +806,32 @@ function DeviceControl({ device }: { device: DeviceDto }) {
         actions={
           <>
             <LiveIndicator live={live} />
-            <Link to={`/devices/${deviceId}/settings`} className="icon-btn" aria-label="PC settings">
-              <Icon name="settings" />
+            <Link to={`/devices/${deviceId}/settings`} className="icon-btn" aria-label="PC settings" data-haptic>
+              <Settings size={20} aria-hidden="true" />
             </Link>
           </>
         }
       />
-      <main className="page with-toast">
-        <section className="card device-status">
-          <div className="device-status-head">
-            <StatusDot online={device.online} paused={device.paused} />
-            <div>
-              <strong>{device.online ? (device.paused ? 'Online · remote control paused' : 'Online') : 'Offline'}</strong>
-              <p className="muted small">
-                {platformLabel(device.platform)}
-                {device.osVersion ? ` · ${device.osVersion}` : ''} ·{' '}
-                {device.online ? 'connected' : `last seen ${relativeTime(device.lastSeenAt, now)}`}
-              </p>
-            </div>
-          </div>
-          <StatsGrid stats={device.stats} online={device.online} />
-          {!device.online ? (
-            <p className="notice warn">
-              This PC is offline. A command waits up to {COMMAND_TTL_SECONDS} seconds for it to come online; after that it
-              expires and never runs.
-            </p>
-          ) : null}
-          {paused ? (
-            <p className="notice warn">
-              Remote control is paused on this PC. It can be resumed from the PC Remote window or tray icon on the PC.
-            </p>
-          ) : null}
-          {device.dryRun ? (
-            <p className="notice info">
-              Dry-run mode: this PC logs what it would do instead of doing it (development build).
-            </p>
-          ) : null}
-        </section>
+      <main className="page device-page with-toast">
+        <DeviceHero device={device} now={now} />
+        <PowerSection disabled={disabled} send={send} />
 
-        <section className="card">
-          <h2>Power</h2>
-          <div className="action-grid">
-            <ActionButton
-              icon="power"
-              label="Shut down"
-              tone="danger"
-              disabled={disabled}
-              onClick={() => {
-                setDelay(0);
-                setDialog('shutdown');
-              }}
-            />
-            <ActionButton icon="restart" label="Restart" tone="danger" disabled={disabled} onClick={() => setDialog('restart')} />
-            <ActionButton icon="logOff" label="Log off" tone="danger" disabled={disabled} onClick={() => setDialog('log_off')} />
-            <ActionButton
-              icon="sleep"
-              label="Sleep"
-              disabled={disabled}
-              onClick={() => void send({ type: 'sleep', params: {} })}
-            />
-            <ActionButton icon="lock" label="Lock" disabled={disabled} onClick={() => void send({ type: 'lock', params: {} })} />
-            <ActionButton
-              icon="cancel"
-              label="Cancel shutdown"
-              disabled={disabled}
-              onClick={() => void send({ type: 'cancel_shutdown', params: {} })}
-            />
-          </div>
-        </section>
+        <MediaSection disabled={disabled} send={send} commands={commands} />
 
-        <VolumeControls disabled={disabled} send={send} commands={commands} />
+        <Section icon={<AppWindow size={18} />} title="Apps">
+          <UrlForm disabled={disabled} send={send} />
+        </Section>
 
-        <section className="card">
-          <h2>Screen</h2>
-          <div className="action-row">
-            <ActionButton
-              icon="camera"
+        <Section icon={<Wrench size={18} />} title="Tools">
+          <div className="tile-grid two">
+            <Tile
+              icon={<Camera size={24} aria-hidden="true" />}
               label="Screenshot"
               disabled={disabled}
               onClick={() => void send({ type: 'screenshot', params: {} })}
             />
-            <ActionButton
-              icon="refresh"
+            <Tile
+              icon={<RefreshCw size={24} aria-hidden="true" />}
               label="System status"
               disabled={disabled}
               onClick={() => void send({ type: 'system_status', params: {} })}
@@ -722,60 +839,15 @@ function DeviceControl({ device }: { device: DeviceDto }) {
           </div>
           {shot ? <ScreenshotView key={shot.id} command={shot} /> : null}
           <MessageForm disabled={disabled} send={send} />
-          <UrlForm disabled={disabled} send={send} />
-        </section>
+          {latestStatus ? <SystemDetails status={latestStatus.status} at={latestStatus.at} /> : null}
+        </Section>
 
-        {latestStatus ? <SystemDetails status={latestStatus.status} at={latestStatus.at} /> : null}
-
-        <History commands={commands} error={historyError} onView={setShotId} />
+        <Section icon={<ShieldCheck size={18} />} title="Security">
+          <History commands={commands} error={historyError} onView={setShotId} />
+        </Section>
       </main>
 
-      {toast}
-
-      <ConfirmDialog
-        open={dialog === 'shutdown'}
-        title={`Shut down ${device.name}?`}
-        description={
-          delay === 0
-            ? 'The PC shows a 10-second warning with a Cancel button, then shuts down. Unsaved work may be lost.'
-            : `The PC shuts down in ${delay / 60} minute${delay === 60 ? '' : 's'}. You can cancel it from here or on the PC.`
-        }
-        confirmLabel={delay === 0 ? 'Shut down' : `Shut down in ${delay / 60} min`}
-        onConfirm={() => confirmPower({ type: 'shutdown', params: { delaySeconds: delay } })}
-        onCancel={closeDialog}
-      >
-        <fieldset className="delay-picker">
-          <legend>When</legend>
-          {SHUTDOWN_DELAYS_SECONDS.map((seconds) => (
-            <label key={seconds} className={`chip${delay === seconds ? ' selected' : ''}`}>
-              <input
-                type="radio"
-                name="shutdown-delay"
-                value={seconds}
-                checked={delay === seconds}
-                onChange={() => setDelay(seconds)}
-              />
-              {delayLabel(seconds)}
-            </label>
-          ))}
-        </fieldset>
-        {!device.online ? <p className="notice warn">The PC is offline. If it does not come online within {COMMAND_TTL_SECONDS} seconds, nothing happens.</p> : null}
-      </ConfirmDialog>
-
-      {dialog === 'restart' || dialog === 'log_off' ? (
-        <ConfirmDialog
-          open
-          title={`${POWER_TEXT[dialog].title} ${device.name}?`}
-          description={POWER_TEXT[dialog].body}
-          confirmLabel={POWER_TEXT[dialog].confirm}
-          onConfirm={() => confirmPower({ type: dialog, params: {} })}
-          onCancel={closeDialog}
-        >
-          {!device.online ? (
-            <p className="notice warn">The PC is offline. If it does not come online within {COMMAND_TTL_SECONDS} seconds, nothing happens.</p>
-          ) : null}
-        </ConfirmDialog>
-      ) : null}
+      {toast ? <div className="toast-region">{toast}</div> : null}
     </>
   );
 }

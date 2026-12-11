@@ -25,8 +25,8 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         orientation: 'portrait',
-        background_color: '#0b1220',
-        theme_color: '#0b1220',
+        background_color: '#05060b',
+        theme_color: '#05060b',
         icons: [
           { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -37,7 +37,9 @@ export default defineConfig({
         // Only the app shell is cached. API calls and the live socket always go to the network.
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/ws\//],
-        globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}'],
+        // The Latin subsets of the bundled Inter font are cached for offline use; other scripts
+        // (Cyrillic, Greek, …) load on demand.
+        globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}', '**/inter-latin-*wght-normal-*.woff2'],
         cleanupOutdatedCaches: true,
       },
     }),

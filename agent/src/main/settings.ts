@@ -8,6 +8,7 @@ const settingsSchema = z.object({
   autoStart: z.boolean().default(true),
   paused: z.boolean().default(false),
   trayHintShown: z.boolean().default(false),
+  theme: z.enum(['dark', 'light']).default('dark'),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;

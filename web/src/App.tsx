@@ -1,5 +1,6 @@
+import { CloudOff, RefreshCw } from 'lucide-react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
-import { Spinner } from './components/common.tsx';
+import { BrandMark, Spinner } from './components/common.tsx';
 import { LoginPage, SignupPage, useReturnTo } from './pages/AuthPages.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { DevicePage } from './pages/DevicePage.tsx';
@@ -10,7 +11,7 @@ import { useAuth } from './state/app.tsx';
 function Splash() {
   return (
     <main className="splash">
-      <img src="/favicon.svg" alt="" width={64} height={64} />
+      <BrandMark size={72} />
       <Spinner label="Starting PC Remote" />
     </main>
   );
@@ -19,10 +20,15 @@ function Splash() {
 function ConnectionError({ message, onRetry }: { message: string | null; onRetry: () => void }) {
   return (
     <main className="splash">
-      <img src="/favicon.svg" alt="" width={64} height={64} />
-      <p role="alert">{message ?? 'Cannot reach the server.'}</p>
-      <button type="button" className="btn primary" onClick={onRetry}>
-        Try again
+      <div className="empty-art" aria-hidden="true">
+        <CloudOff size={36} />
+      </div>
+      <h1>Can&apos;t reach PC Remote</h1>
+      <p role="alert" className="muted">
+        {message ?? 'Cannot reach the server.'}
+      </p>
+      <button type="button" className="btn primary" onClick={onRetry} data-haptic>
+        <RefreshCw size={18} aria-hidden="true" /> Try again
       </button>
     </main>
   );
@@ -51,20 +57,24 @@ function PublicOnly() {
 }
 
 export function AppRoutes() {
+  const location = useLocation();
   return (
-    <Routes>
-      <Route element={<PublicOnly />}>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/signup" element={<SignupPage />} />
-      </Route>
-      <Route element={<RequireAuth />}>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/pair" element={<PairPage />} />
-        <Route path="/devices/:id" element={<DevicePage />} />
-        <Route path="/devices/:id/settings" element={<DeviceSettingsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    // Re-keyed per page so each navigation plays the page-in transition.
+    <div key={location.pathname} className="route-view">
+      <Routes location={location}>
+        <Route element={<PublicOnly />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
+        </Route>
+        <Route element={<RequireAuth />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/pair" element={<PairPage />} />
+          <Route path="/devices/:id" element={<DevicePage />} />
+          <Route path="/devices/:id/settings" element={<DeviceSettingsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </div>
   );
 }

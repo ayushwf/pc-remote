@@ -77,6 +77,14 @@ for (const file of ['index.html', 'notice.html', 'message.html', 'styles.css']) 
 }
 await cp(path.join(root, 'assets'), path.join(dist, 'assets'), { recursive: true });
 
+// Inter (variable weight), bundled so the windows never load fonts from the network.
+const fontDir = path.join(path.dirname(fileURLToPath(import.meta.resolve('@fontsource-variable/inter/package.json'))), 'files');
+await mkdir(path.join(dist, 'renderer', 'fonts'), { recursive: true });
+for (const subset of ['latin', 'latin-ext']) {
+  const file = `inter-${subset}-wght-normal.woff2`;
+  await cp(path.join(fontDir, file), path.join(dist, 'renderer', 'fonts', file));
+}
+
 console.log(
   `[build] agent ${production ? 'PRODUCTION (real commands)' : 'development (dry-run only)'} build written to dist/ (server ${serverUrl})`,
 );

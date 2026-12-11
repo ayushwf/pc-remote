@@ -31,7 +31,7 @@ Choices the spec left open, and why. Newest at the bottom of each section.
 - **Delayed shutdown timers are managed by the agent** (not `shutdown /t`), so "Cancel scheduled shutdown" works on every OS; if the PC slept more than 2 min past the scheduled time the shutdown is skipped. On Windows `shutdown /a` is also attempted (best effort).
 - **Sleep** reports success *before* the PC sleeps (otherwise the result could never be sent). Windows sleep uses `SetSuspendState` (on Modern Standby devices this may hibernate or behave differently). macOS lock uses `pmset displaysleepnow` (locks when "require password immediately" is on). Linux tries several tools in order (`loginctl`, `xdg-screensaver`, …).
 - Volume up/down step is 10%.
-- **10-second on-screen notice with Cancel** before shutdown, restart and log off. The phone asks for confirmation for those three only; sleep and lock are instant and harmless.
+- **10-second on-screen notice with Cancel** before shutdown, restart and log off. On the phone those three need **hold-to-confirm** (v2; previously a dialog); sleep and lock are a single tap.
 - **Pause** (tray) refuses every command; the phone disables controls for a paused PC. Pause and dry-run state are sent in the agent's first (auth) frame so the phone knows immediately.
 - Screenshots are stored server-side for 24 h, fetched with authentication only.
 
@@ -63,6 +63,17 @@ Choices the spec left open, and why. Newest at the bottom of each section.
 - Service worker auto-updates and is registered with a deferred script (CSP-safe). API calls are **never cached**.
 - Bare URLs typed in "Open URL" get `https://` prepended; only http(s) is accepted.
 - History shows the latest 20 commands; the phone polls only while live updates are disconnected.
+
+## Visual design (v2)
+
+- **One identity for both apps**: dark by default (near-black `#05060b` with soft blue/violet glows), frosted-glass cards, and one accent gradient from electric blue to violet (`#2563eb → #5a4bff → #8b3dff`). A light theme uses the same tokens. Every text colour was checked against its background: all pass WCAG AA (lowest 4.67:1).
+- **Inter** is bundled (`@fontsource-variable/inter`, never a CDN). The phone app precaches only the Latin subsets; other scripts load on demand. The PC app ships the two Latin files.
+- **Icons**: `lucide-react` / `lucide` 1.88.0, deliberately a week-old release rather than the same-day one. App and PWA icons are still generated from code, now in the brand gradient.
+- **Theme choice** is stored locally (`localStorage` on the phone, `settings.json` on the PC, where it also styles the notice and message windows). On the phone `/theme-init.js` applies it before the first paint; it is a same-origin file, so the strict CSP needs no `unsafe-inline`.
+- **Hold-to-confirm** lasts 1.2 s, is driven by a timer (so it behaves the same with reduced motion), works with the keyboard (hold Space/Enter), and a quick tap only shows "Keep holding…".
+- **Motion** is decorative only and switched off with `prefers-reduced-motion`. Page and card animations use opacity and `backwards` fill, because a lingering `transform` would turn the page into the containing block of fixed toasts and dialogs.
+- **Haptics** use `navigator.vibrate` (Android browsers) only after the first user gesture; iOS has no vibration API, so nothing happens there.
+- The PC app's windows were reviewed in a browser with a stand-in bridge because Smart App Control blocks unsigned Electron on the development PC. No frontend-design skill was available in this environment.
 
 ## Desktop agent
 

@@ -2,9 +2,10 @@ import { type DeviceDto, extractPairingCode } from '@pc-remote/shared';
 import { type ClipboardEvent, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { ApiError } from '../api/client.ts';
-import { ErrorMessage, TopBar } from '../components/common.tsx';
-import { Icon } from '../components/Icon.tsx';
+import { Camera, Check, KeyRound, ScanLine } from 'lucide-react';
+import { ErrorMessage, Section, TopBar } from '../components/common.tsx';
 import { QrScanner } from '../components/QrScanner.tsx';
+import { haptics } from '../lib/haptics.ts';
 import { useServices } from '../state/app.tsx';
 
 type PairState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string } | { kind: 'done'; device: DeviceDto };
@@ -42,9 +43,13 @@ export function PairPage() {
       api.confirmPairing(value).then(
         (device) => {
           store.upsertDevice(device);
+          haptics.success();
           setState({ kind: 'done', device });
         },
-        (err: unknown) => setState({ kind: 'error', message: pairingError(err) }),
+        (err: unknown) => {
+          haptics.error();
+          setState({ kind: 'error', message: pairingError(err) });
+        },
       ),
     [api, store],
   );
@@ -104,8 +109,8 @@ export function PairPage() {
         <TopBar title="Pair a PC" back="/" />
         <main className="page">
           <section className="card success" role="status">
-            <div className="success-icon">
-              <Icon name="check" size={40} />
+            <div className="success-art">
+              <Check size={42} strokeWidth={2.5} aria-hidden="true" />
             </div>
             <h2>Paired with {state.device.name}</h2>
             <p className="muted">You can now control this PC from your phone.</p>
@@ -113,6 +118,7 @@ export function PairPage() {
               type="button"
               className="btn primary wide"
               onClick={() => void navigate(`/devices/${state.device.id}`, { replace: true })}
+              data-haptic
             >
               Open {state.device.name}
             </button>
@@ -130,13 +136,12 @@ export function PairPage() {
     <>
       <TopBar title="Pair a PC" back="/" />
       <main className="page">
-        <section className="card">
-          <h2>Scan the QR code</h2>
+        <Section icon={<ScanLine size={18} />} title="Scan the QR code">
           <p className="muted">Open PC Remote on your computer. It shows a QR code and a 6-digit code.</p>
           {scanning ? (
             <>
               <QrScanner onResult={onScan} onError={onScanError} />
-              <button type="button" className="btn secondary wide" onClick={() => setScanning(false)}>
+              <button type="button" className="btn secondary wide" onClick={() => setScanning(false)} data-haptic>
                 Stop camera
               </button>
             </>
@@ -149,18 +154,25 @@ export function PairPage() {
                 setScanning(true);
               }}
               disabled={busy}
+              data-haptic
             >
-              <Icon name="camera" size={20} /> Scan QR code
+              <Camera size={20} aria-hidden="true" /> Scan QR code
             </button>
           )}
           <ErrorMessage>{scanError}</ErrorMessage>
-        </section>
+        </Section>
 
         <div className="divider" role="separator">
           <span>or</span>
         </div>
 
         <form className="card form" onSubmit={submit} noValidate>
+          <div className="section-head">
+            <span className="section-icon" aria-hidden="true">
+              <KeyRound size={18} />
+            </span>
+            <h2>Type the code</h2>
+          </div>
           <label className="field">
             <span>6-digit code</span>
             <input
@@ -180,7 +192,7 @@ export function PairPage() {
             Codes expire after 5 minutes. Get a new one on the PC if needed.
           </p>
           {state.kind === 'error' ? <ErrorMessage>{state.message}</ErrorMessage> : null}
-          <button type="submit" className="btn primary wide" disabled={busy || code.length !== 6}>
+          <button type="submit" className="btn primary wide" disabled={busy || code.length !== 6} data-haptic>
             {busy ? 'Pairing…' : 'Pair'}
           </button>
         </form>

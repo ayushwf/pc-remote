@@ -54,8 +54,12 @@ export interface PairingInfo {
   qrDataUrl: string;
 }
 
+export type UiTheme = 'dark' | 'light';
+
 export interface UiSettings {
   autoStart: boolean;
+  /** Colour theme of every PC Remote window. */
+  theme: UiTheme;
   /** Auto-start is only applied to installed builds (never to a development checkout). */
   autoStartSupported: boolean;
   logFile: string;
@@ -79,6 +83,7 @@ export interface PcRemoteApi {
   rename(name: string): Promise<IpcResult>;
   setPaused(paused: boolean): Promise<IpcResult>;
   setAutoStart(enabled: boolean): Promise<IpcResult>;
+  setTheme(theme: UiTheme): Promise<IpcResult>;
   setServerUrl(url: string): Promise<IpcResult<string>>;
   signOut(): Promise<IpcResult<{ warning: string | null }>>;
   cancelShutdown(): Promise<IpcResult>;
@@ -96,6 +101,7 @@ export interface NoticeInfo {
   /** Epoch ms at which the action runs unless cancelled. */
   deadline: number;
   dryRun: boolean;
+  theme: UiTheme;
 }
 
 /** API exposed to the 10-second power notice window as `window.pcRemoteNotice`. */
@@ -107,6 +113,7 @@ export interface NoticeApi {
 export interface MessageInfo {
   text: string;
   receivedAt: number;
+  theme: UiTheme;
 }
 
 /** API exposed to the message window as `window.pcRemoteMessage`. */

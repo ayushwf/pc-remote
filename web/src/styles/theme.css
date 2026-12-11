@@ -1,0 +1,97 @@
+/*
+ * Design tokens. Dark is the default; [data-theme='light'] on <html> switches to light
+ * (set before first paint by /theme-init.js, toggled in the app).
+ *
+ * Text colours were picked for WCAG AA contrast (4.5:1 or better) on their backgrounds;
+ * white text on the accent gradient stays above 4.5:1 across the whole gradient.
+ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #05060b;
+  --glow-1: rgba(47, 107, 255, 0.3);
+  --glow-2: rgba(139, 61, 255, 0.26);
+  --glow-3: rgba(0, 200, 255, 0.1);
+  --surface: rgba(18, 21, 36, 0.6);
+  --surface-2: rgba(28, 32, 52, 0.62);
+  --surface-solid: #11141f;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --highlight: rgba(255, 255, 255, 0.06);
+  --text: #eef1fb;
+  --text-2: #a9b2ca;
+  --text-3: #7f89a7;
+  --accent: #6f8bff;
+  --accent-strong: #2563eb;
+  --violet: #9a6bff;
+  --gradient: linear-gradient(135deg, #2563eb 0%, #5a4bff 52%, #8b3dff 100%);
+  --gradient-text: linear-gradient(120deg, #7aa2ff 0%, #b490ff 100%);
+  --gradient-soft: linear-gradient(135deg, rgba(37, 99, 235, 0.24), rgba(139, 61, 255, 0.24));
+  --success: #34e0a5;
+  --success-bg: rgba(52, 224, 165, 0.12);
+  --warning: #ffc164;
+  --warning-bg: rgba(255, 193, 100, 0.12);
+  --danger: #ff6d87;
+  --danger-bg: rgba(255, 109, 135, 0.13);
+  --info: #74aeff;
+  --info-bg: rgba(116, 174, 255, 0.12);
+  --shadow: 0 22px 44px -22px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-glow: 0 12px 36px -12px rgba(90, 75, 255, 0.65);
+  --blur: saturate(160%) blur(22px);
+  --input-bg: rgba(255, 255, 255, 0.04);
+  --track: rgba(255, 255, 255, 0.09);
+  --skeleton-a: rgba(255, 255, 255, 0.05);
+  --skeleton-b: rgba(255, 255, 255, 0.11);
+  --topbar-bg: rgba(5, 6, 11, 0.62);
+  --scrim: rgba(3, 4, 9, 0.66);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f2f4fb;
+  --glow-1: rgba(37, 99, 235, 0.17);
+  --glow-2: rgba(139, 61, 255, 0.15);
+  --glow-3: rgba(0, 180, 255, 0.09);
+  --surface: rgba(255, 255, 255, 0.7);
+  --surface-2: rgba(255, 255, 255, 0.82);
+  --surface-solid: #ffffff;
+  --surface-hover: rgba(15, 23, 42, 0.05);
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.15);
+  --highlight: rgba(255, 255, 255, 0.75);
+  --text: #0c1222;
+  --text-2: #475270;
+  --text-3: #5f6986;
+  --accent: #2f5bea;
+  --accent-strong: #2563eb;
+  --violet: #6d3fe6;
+  --gradient-text: linear-gradient(120deg, #2457e6 0%, #7a3cf0 100%);
+  --gradient-soft: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(139, 61, 255, 0.12));
+  --success: #087a55;
+  --success-bg: rgba(8, 122, 85, 0.1);
+  --warning: #8f5400;
+  --warning-bg: rgba(245, 158, 11, 0.15);
+  --danger: #cf2a4e;
+  --danger-bg: rgba(207, 42, 78, 0.09);
+  --info: #2459d6;
+  --info-bg: rgba(37, 99, 235, 0.09);
+  --shadow: 0 20px 40px -24px rgba(30, 41, 80, 0.38), 0 1px 3px rgba(30, 41, 80, 0.08);
+  --shadow-glow: 0 12px 30px -12px rgba(76, 70, 255, 0.5);
+  --input-bg: rgba(255, 255, 255, 0.85);
+  --track: rgba(15, 23, 42, 0.09);
+  --skeleton-a: rgba(15, 23, 42, 0.05);
+  --skeleton-b: rgba(15, 23, 42, 0.1);
+  --topbar-bg: rgba(242, 244, 251, 0.72);
+  --scrim: rgba(15, 23, 42, 0.38);
+}
+
+:root {
+  --font: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --radius-sm: 10px;
+  --radius: 14px;
+  --radius-lg: 22px;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1.25);
+  --page-max: 680px;
+}

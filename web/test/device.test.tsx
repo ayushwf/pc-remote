@@ -1,6 +1,10 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { holdSettings } from '../src/components/HoldButton.tsx';
 import { FakeBackend, FakeLive, makeCommand, makeDevice, renderApp } from './helpers.tsx';
+
+const HOLD_MS = 150;
+const longerThanTheHold = () => new Promise((resolve) => setTimeout(resolve, HOLD_MS + 150));
 
 async function openDevice(options: { device?: Parameters<typeof makeDevice>[0] } = {}) {
   const backend = new FakeBackend().signedIn().withDevices(makeDevice(options.device));
@@ -17,6 +21,10 @@ function sentCommands(backend: FakeBackend) {
 }
 
 describe('device control panel', () => {
+  beforeEach(() => {
+    holdSettings.durationMs = HOLD_MS;
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -31,59 +39,63 @@ describe('device control panel', () => {
     expect(within(status).getByText('3 h 25 min')).toBeInTheDocument();
   });
 
-  it('asks for confirmation before shutting down; Cancel sends nothing', async () => {
+  it('a quick tap on Shut down sends nothing and asks to hold instead', async () => {
     const { user, backend } = await openDevice();
-    await user.click(screen.getByRole('button', { name: 'Shut down' }));
+    const button = screen.getByRole('button', { name: 'Shut down' });
+    expect(button).toHaveAccessibleDescription('Press and hold to shut down.');
+    await user.click(button);
 
-    const dialog = screen.getByRole('dialog', { name: 'Shut down Office PC?' });
-    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('Keep holding to shut down')).toBeInTheDocument();
+    await longerThanTheHold();
     expect(sentCommands(backend)).toEqual([]);
   });
 
-  it('sends an immediate shutdown only after confirming', async () => {
+  it('shuts down immediately only after a full hold, with a warning on the PC first', async () => {
     const { user, backend } = await openDevice();
-    await user.click(screen.getByRole('button', { name: 'Shut down' }));
-    const dialog = screen.getByRole('dialog', { name: 'Shut down Office PC?' });
-    expect(dialog).toHaveTextContent('10-second warning');
-    await user.click(within(dialog).getByRole('button', { name: 'Shut down' }));
+    expect(screen.getByText(/10-second warning with a Cancel button on the PC/)).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: 'Shut down' });
 
+    await user.pointer({ keys: '[MouseLeft>]', target: button });
     await waitFor(() => expect(sentCommands(backend)).toEqual([{ type: 'shutdown', params: { delaySeconds: 0 } }]));
+    await user.pointer({ keys: '[/MouseLeft]', target: button });
+    expect(sentCommands(backend)).toHaveLength(1);
   });
 
-  it('sends a delayed shutdown picked in the dialog', async () => {
+  it('can be held from the keyboard too (Space)', async () => {
     const { user, backend } = await openDevice();
-    await user.click(screen.getByRole('button', { name: 'Shut down' }));
-    const dialog = screen.getByRole('dialog', { name: 'Shut down Office PC?' });
-    await user.click(within(dialog).getByLabelText('In 5 min'));
-    expect(dialog).toHaveTextContent('shuts down in 5 minutes');
-    await user.click(within(dialog).getByRole('button', { name: 'Shut down in 5 min' }));
+    screen.getByRole('button', { name: 'Restart' }).focus();
+    await user.keyboard('[Space>]');
+    await waitFor(() => expect(sentCommands(backend)).toEqual([{ type: 'restart', params: {} }]));
+    await user.keyboard('[/Space]');
+  });
 
+  it('sends a delayed shutdown picked before holding', async () => {
+    const { user, backend } = await openDevice();
+    await user.click(screen.getByLabelText('In 5 min'));
+    const button = screen.getByRole('button', { name: 'Shut down' });
+    expect(button).toHaveTextContent('in 5 min');
+
+    await user.pointer({ keys: '[MouseLeft>]', target: button });
     await waitFor(() => expect(sentCommands(backend)).toEqual([{ type: 'shutdown', params: { delaySeconds: 300 } }]));
+    await user.pointer({ keys: '[/MouseLeft]', target: button });
   });
 
   it.each([
     ['Restart', 'restart'],
     ['Log off', 'log_off'],
-  ])('asks for confirmation before "%s"', async (label, type) => {
+  ])('needs a hold for "%s"; a tap does nothing', async (label, type) => {
     const { user, backend } = await openDevice();
-    await user.click(screen.getByRole('button', { name: label }));
-    const dialog = screen.getByRole('dialog', { name: `${label} Office PC?` });
+    const button = screen.getByRole('button', { name: label });
+    await user.click(button);
+    await longerThanTheHold();
     expect(sentCommands(backend)).toEqual([]);
 
-    await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(sentCommands(backend)).toEqual([]);
-
-    await user.click(screen.getByRole('button', { name: label }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: label }));
+    await user.pointer({ keys: '[MouseLeft>]', target: button });
     await waitFor(() => expect(sentCommands(backend)).toEqual([{ type, params: {} }]));
-    expect(dialog).not.toBeInTheDocument();
+    await user.pointer({ keys: '[/MouseLeft]', target: button });
   });
 
-  it('locks, sleeps and cancels a shutdown without a dialog', async () => {
+  it('locks, sleeps and cancels a shutdown with a single tap', async () => {
     const { user, backend } = await openDevice();
     await user.click(screen.getByRole('button', { name: 'Lock' }));
     await user.click(screen.getByRole('button', { name: 'Sleep' }));
