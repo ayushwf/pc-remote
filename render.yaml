@@ -18,7 +18,7 @@ services:
     plan: free
     # Must match the database's region: free services reach databases only in their own region.
     # Can't be changed after creation (oregon, ohio, virginia, frankfurt or singapore).
-    region: oregon
+    region: singapore
     dockerfilePath: ./server/Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
@@ -41,7 +41,7 @@ services:
 databases:
   - name: pc-remote-db
     plan: free
-    region: oregon
+    region: singapore
     databaseName: pcremote
     user: pcremote
     postgresMajorVersion: "17"

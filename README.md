@@ -249,10 +249,10 @@ PC Remote, but not for everyday use:
 example `0.5c-512mb` for the web service and `0.1c-256mb` for the database) and sync the Blueprint,
 or change each plan in the Render Dashboard.
 
-**Region:** the Blueprint uses `oregon` for both the service and the database. They must match,
-because a free service can only reach a database in its own region. If you're far from the US
-West Coast, change both to a closer region (`frankfurt`, `singapore`, `ohio` or `virginia`)
-before the first deploy; the region can't be changed afterwards.
+**Region:** the Blueprint uses `singapore` for both the service and the database. They must match,
+because a free service can only reach a database in its own region. If you're far from Southeast
+Asia, change both to a closer region (`oregon`, `ohio`, `virginia` or `frankfurt`) before the
+first deploy; the region can't be changed afterwards.
 
 ### Deploy on Railway
 
