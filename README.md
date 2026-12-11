@@ -305,10 +305,13 @@ the build defaults to `http://localhost:8080` and prints a warning.
   on a PC without Smart App Control. Signing with a trusted code-signing certificate is the only way
   to run on Smart App Control PCs.
 * **Build in the cloud instead:** push the repository to GitHub, open **Actions → Windows installer
-  → Run workflow**, enter your server address, and download `PC-Remote-Setup` from the finished
-  run ([`.github/workflows/windows-installer.yml`](.github/workflows/windows-installer.yml)). It
-  runs lint, type checks and all tests first. Add the secrets `WINDOWS_CSC_LINK` and
-  `WINDOWS_CSC_KEY_PASSWORD` to sign.
+  → Run workflow** and enter your server address
+  ([`.github/workflows/windows-installer.yml`](.github/workflows/windows-installer.yml)). It runs
+  lint, type checks and all tests first, then publishes the installer as a pre-release on the
+  repository's **Releases** page ("PC Remote installer (build N)"; the run's summary links to it).
+  Download `PC-Remote-Setup-<version>.exe` from there. It uses a release rather than a workflow
+  artifact because artifacts count against the account's Actions storage quota, and a full quota
+  blocks the upload. Add the secrets `WINDOWS_CSC_LINK` and `WINDOWS_CSC_KEY_PASSWORD` to sign.
 * **A zip instead of an installer** (for a quick test on another PC; unzip and run `PC Remote.exe`):
   in `agent/`, run `npm run build:prod`, then
   `npx electron-builder --config electron-builder.yml --win zip '-c.win.artifactName=PC-Remote-${version}-win-x64.${ext}'`.

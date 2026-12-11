@@ -1,6 +1,9 @@
-# Builds the Windows installer (agent/release/PC-Remote-Setup-<version>.exe) on a GitHub-hosted
-# Windows runner, after lint, type checks and all tests pass. Download it from the run's
-# "Artifacts" section.
+# Builds the Windows installer (PC-Remote-Setup-<version>.exe) on a GitHub-hosted Windows runner,
+# after lint, type checks and all tests pass, and publishes it as a pre-release on the
+# repository's Releases page ("PC Remote installer (build N)").
+#
+# Release files are used instead of workflow artifacts because artifacts count against the
+# account's Actions storage quota, and a full quota blocks every upload.
 #
 # Run it from the Actions tab ("Run workflow") and enter your server's https:// address, which
 # becomes the app's default server. Optional code signing: add the repository secrets
@@ -16,7 +19,8 @@ on:
         type: string
 
 permissions:
-  contents: read
+  # Creating the release (and its tag) needs write access to the repository contents.
+  contents: write
 
 jobs:
   build:
@@ -24,6 +28,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Don't leave the write-capable token in .git/config for later steps (e.g. npm scripts).
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -34,6 +41,8 @@ jobs:
 
       - run: npm run lint
       - run: npm run typecheck
+      # The end-to-end test also checks that the server serves the built phone app.
+      - run: npm run build -w @pc-remote/web
       - run: npm test
 
       - name: Build the installer
@@ -43,8 +52,38 @@ jobs:
           CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PC-Remote-Setup
-          path: agent/release/PC-Remote-Setup-*.exe
-          if-no-files-found: error
+      - name: Publish the installer as a pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          installers=()
+          for file in agent/release/PC-Remote-Setup-*.exe; do
+            [[ "$file" == *uninstaller* ]] || installers+=("$file")
+          done
+          if [ "${#installers[@]}" -ne 1 ]; then
+            echo "Expected exactly one installer in agent/release, found: ${installers[*]:-none}"
+            exit 1
+          fi
+          installer="${installers[0]}"
+          tag="installer-build-${GITHUB_RUN_NUMBER}"
+          if [ "${GITHUB_RUN_ATTEMPT}" != "1" ]; then tag="${tag}-attempt-${GITHUB_RUN_ATTEMPT}"; fi
+          notes="Windows installer for PC Remote, built from ${GITHUB_SHA} by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          Default server: ${SERVER_URL}
+
+          - Download ${installer##*/} below and run it.
+          - It is not code-signed: Windows SmartScreen shows a warning (More info, then Run anyway), and PCs with Smart App Control turned on block it.
+          - This build executes real commands (shut down, restart, ...) sent from your phone."
+          gh release create "$tag" "$installer" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "PC Remote installer (build ${GITHUB_RUN_NUMBER})" \
+            --notes "$notes"
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+          echo "Installer published: $url"
+          echo "Installer: [${installer##*/}]($url)" >> "$GITHUB_STEP_SUMMARY"
