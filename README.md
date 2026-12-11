@@ -19,7 +19,7 @@ PC Remote has three parts:
 **Contents:** [How it works](#how-it-works) ·
 [Local development](#local-development-one-command) · [Tests](#tests) ·
 [Deploy: VPS + Docker + Caddy](#deploy-on-a-vps-with-docker-and-caddy) ·
-[Deploy: Render](#deploy-on-render) · [Deploy: Railway](#deploy-on-railway) ·
+[Deploy: Render (free)](#deploy-on-render-free-plan) · [Deploy: Railway](#deploy-on-railway) ·
 [Build the Windows installer](#build-the-windows-installer) ·
 [Getting started (new users)](#getting-started-as-a-new-user) ·
 [Configuration reference](#configuration-reference) · [Security](#security) ·
@@ -210,21 +210,49 @@ The server's port is published on `127.0.0.1:8080` only, so `curl http://127.0.0
 works on the VPS itself and everything else goes through Caddy. `TRUST_PROXY=1` tells the server
 there is exactly one proxy in front, so rate limits see the real client address.
 
-### Deploy on Render
+### Deploy on Render (free plan)
 
-[`render.yaml`](render.yaml) is a Render Blueprint. It creates the **pc-remote** web service from
-the Dockerfile and a **pc-remote-db** PostgreSQL database that only Render services can reach. It
-also generates a random `JWT_SECRET`.
+[`render.yaml`](render.yaml) is a Render Blueprint that runs entirely on Render's **free plan**, so
+Render doesn't ask for payment details. It creates the **pc-remote** web service from the
+Dockerfile and a **pc-remote-db** PostgreSQL database that only Render services can reach, and it
+generates a random `JWT_SECRET`. There is nothing to type in.
 
 1. Push this repository to your GitHub (or GitLab) account.
-2. In Render: **New → Blueprint**, pick the repository and confirm. Render builds and deploys it.
+2. In Render: **New → Blueprint**, pick the repository and confirm. Render builds and deploys it
+   (the first build takes a few minutes).
 3. Open the service's URL (`https://pc-remote-xxxx.onrender.com`). The server reads its own public
    address from Render's `RENDER_EXTERNAL_URL`, so there is nothing else to set.
 4. **Custom domain:** add it to the service in Render, then set the environment variable
    `WEB_ORIGIN=https://remote.example.com`. Separate several addresses with commas.
 
-The Blueprint uses Render's default instance types (paid). Free web services sleep when idle,
-which disconnects every PC, and free databases expire. Use them only to try it out.
+**Free-plan limits** ([Render's docs](https://render.com/docs/free)). They are fine for trying
+PC Remote, but not for everyday use:
+
+* **The service sleeps after 15 minutes without traffic.** While at least one PC is connected, its
+  heartbeat (every 30 seconds) keeps the service awake. With no PC online it goes to sleep, and
+  the next visit or PC reconnection wakes it, which takes about a minute. During that minute the
+  phone app may say it can't reach the server; try again shortly. PCs reconnect by themselves
+  within about a minute.
+* **750 free hours a month per workspace.** A service that stays awake all month uses about
+  744 hours, so keep it the only free web service in the workspace. Otherwise Render suspends it
+  until the next month.
+* **The free database expires 30 days after it is created.** Render emails you before that. You
+  then have 14 days to upgrade it to a paid plan; after that, Render deletes it, with all accounts,
+  paired PCs and history. To start over on the free plan instead, delete the expired database in
+  the Render Dashboard and run **Manual Sync** on the Blueprint to create a new one. Everyone then
+  signs up and pairs their PCs again.
+* The free database holds 1 GB and has no backups, and a workspace can have only one free
+  database.
+* Render may restart free services at any time. PCs and phones reconnect automatically.
+
+**Moving to paid plans:** change both `plan: free` lines in `render.yaml` to paid plans (for
+example `0.5c-512mb` for the web service and `0.1c-256mb` for the database) and sync the Blueprint,
+or change each plan in the Render Dashboard.
+
+**Region:** the Blueprint uses `oregon` for both the service and the database. They must match,
+because a free service can only reach a database in its own region. If you're far from the US
+West Coast, change both to a closer region (`frankfurt`, `singapore`, `ohio` or `virginia`)
+before the first deploy; the region can't be changed afterwards.
 
 ### Deploy on Railway
 
