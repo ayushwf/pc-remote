@@ -2,8 +2,9 @@
  * Electron entry point: a tray-resident app that keeps one outbound connection to the server.
  * All logic lives in ../core (AgentService); this file wires it to windows, tray and settings.
  */
+import os from 'node:os';
 import path from 'node:path';
-import { app, type BrowserWindow, dialog, powerMonitor, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, powerMonitor, session, shell } from 'electron';
 import { AgentService } from '../core/agentService.ts';
 import {
   AGENT_VERSION,
@@ -22,6 +23,7 @@ import { ElectronUi } from './electronUi.ts';
 import { fileSink } from './fileLog.ts';
 import { registerIpc } from './ipc.ts';
 import { SettingsStore } from './settings.ts';
+import { FileStateStore } from './stateFile.ts';
 import { AppTray } from './tray.ts';
 import { createMainWindow } from './windows.ts';
 
@@ -90,6 +92,7 @@ async function start(): Promise<void> {
     ui,
     logger,
     runner: createProcessRunner(),
+    stateStore: new FileStateStore(path.join(userData, 'state.json'), logger),
     paused: settings.get().paused,
     onPausedChange: (paused) => settings.update({ paused }),
     onPaired: (name) => {
@@ -173,6 +176,7 @@ async function start(): Promise<void> {
   const tray = new AppTray({
     open: showMainWindow,
     setPaused: (paused) => service.setPaused(paused),
+    setKeepAwake: (enabled) => service.setKeepAwake(enabled),
     cancelShutdown: () => void service.cancelScheduledShutdown(),
     signOut: () => void signOutWithConfirmation(),
     quit: () => {
@@ -192,6 +196,8 @@ async function start(): Promise<void> {
 
   applyAutoStart(settings.get().autoStart, logger);
   await service.init();
+  recordStartupActivity(service, settings);
+  watchSessionEvents(service, logger);
 
   const launchedHidden = process.argv.includes(HIDDEN_ARG);
   if (!(launchedHidden && service.snapshot().phase === 'ready')) showMainWindow();
@@ -201,6 +207,7 @@ async function start(): Promise<void> {
   app.on('window-all-closed', () => undefined);
   powerMonitor.on('resume', () => {
     logger.info('System resumed; reconnecting');
+    service.recordActivity('wake');
     service.reconnectNow();
   });
   app.on('before-quit', () => {
@@ -211,4 +218,45 @@ async function start(): Promise<void> {
     tray.destroy();
     void service.dispose();
   });
+}
+
+/**
+ * Activity timeline: "PC started" (once per boot, at the real boot time) and "Signed in" when
+ * PC Remote was started at login.
+ */
+function recordStartupActivity(service: AgentService, settings: SettingsStore): void {
+  const bootAt = Math.round(Date.now() - os.uptime() * 1000);
+  const lastBootAt = settings.get().lastBootAt;
+  if (lastBootAt === undefined || Math.abs(bootAt - lastBootAt) > 120_000) {
+    service.recordActivity('boot', bootAt);
+    settings.update({ lastBootAt: bootAt });
+  }
+  const atLogin =
+    process.argv.includes(HIDDEN_ARG) || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
+  if (atLogin) service.recordActivity('sign_in');
+}
+
+/** Lock/unlock, sleep and the end of the session, for the activity timeline. */
+function watchSessionEvents(service: AgentService, logger: ReturnType<typeof createLogger>): void {
+  powerMonitor.on('lock-screen', () => service.recordActivity('lock'));
+  powerMonitor.on('unlock-screen', () => service.recordActivity('unlock'));
+  // The PC is about to stop: write to disk synchronously, the event is sent on the next start.
+  powerMonitor.on('suspend', () => service.recordActivity('sleep', Date.now(), { sync: true }));
+  powerMonitor.on('shutdown', () => service.recordActivity('session_end', Date.now(), { sync: true })); // macOS, Linux
+  if (process.platform === 'win32') {
+    // Windows reports the end of the session (sign-out, shutdown, restart) to top-level windows,
+    // so keep one invisible window around for it.
+    const watcher = new BrowserWindow({
+      show: false,
+      width: 1,
+      height: 1,
+      skipTaskbar: true,
+      focusable: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    watcher.on('session-end', () => {
+      logger.info('The Windows session is ending');
+      service.recordActivity('session_end', Date.now(), { sync: true });
+    });
+  }
 }

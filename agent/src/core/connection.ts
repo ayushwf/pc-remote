@@ -34,13 +34,15 @@ export interface AgentConnectionOptions {
   agentVersion: string;
   logger: Logger;
   heartbeat: () => Promise<Omit<AgentHeartbeatMessage, 'type'>>;
-  /** Pause/dry-run state sent with the auth frame, before the first (slower) heartbeat. */
-  initialState?: () => { paused: boolean; dryRun: boolean };
+  /** State sent with the auth frame (pause, dry-run and v2 state), before the first heartbeat. */
+  initialState?: () => Record<string, unknown>;
   onCommand: (message: CommandMessage) => void;
   /** The server rejected the device token (revoked/unpaired or unknown): stop and sign out. */
   onCredentialsRejected: (reason: 'revoked' | 'unauthorized') => void;
   onStateChange?: (state: ConnectionState, detail: string | null) => void;
-  onAuthenticated?: (info: { deviceId: string; name: string; paired: boolean }) => void;
+  onAuthenticated?: (info: { deviceId: string; name: string; paired: boolean; protocol: number }) => void;
+  /** v2: the server stored these activity events. */
+  onActivityAck?: (ids: string[]) => void;
   onPaired?: (name: string) => void;
   onRenamed?: (name: string) => void;
   backoff?: BackoffOptions;
@@ -187,7 +189,12 @@ export class AgentConnection {
         this.authenticated = true;
         this.attempt = 0;
         this.setState('online', null);
-        this.options.onAuthenticated?.({ deviceId: message.deviceId, name: message.name, paired: message.paired });
+        this.options.onAuthenticated?.({
+          deviceId: message.deviceId,
+          name: message.name,
+          paired: message.paired,
+          protocol: message.protocol ?? 1,
+        });
         this.startHeartbeats(message.heartbeatIntervalMs);
         this.flushOutbox();
         return;
@@ -203,7 +210,22 @@ export class AgentConnection {
       case 'error':
         this.options.logger.warn(`Server error: ${message.message}`);
         return;
+      case 'activity_ack':
+        this.options.onActivityAck?.(message.ids);
+        return;
     }
+  }
+
+  /** Sends a v2 message (media, activity) if connected; returns false when it could not be sent. */
+  send(message: Record<string, unknown> & { type: string }): boolean {
+    const socket = this.socket;
+    if (!socket || !this.authenticated || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(message));
+    return true;
+  }
+
+  get isAuthenticated(): boolean {
+    return this.authenticated;
   }
 
   private startHeartbeats(intervalMs: number): void {

@@ -3,6 +3,7 @@ import type { AppConfig } from './config.ts';
 import type { Db } from './db.ts';
 import type { Device } from './generated/prisma/client.ts';
 import type { Clock } from './lib/clock.ts';
+import type { ActivityService } from './services/activity.ts';
 import type { AuditService } from './services/audit.ts';
 import type { AuthService } from './services/auth.ts';
 import type { CommandService } from './services/commands.ts';
@@ -16,6 +17,7 @@ export interface AppServices {
   devices: DeviceService;
   pairing: PairingService;
   commands: CommandService;
+  activity: ActivityService;
 }
 
 /** Everything a route or socket handler needs; attached to the Fastify instance as `app.ctx`. */

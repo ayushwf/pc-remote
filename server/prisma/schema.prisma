@@ -76,10 +76,15 @@ model Device {
   lastSeenAt   DateTime?
   /// Last reported system stats (JSON text).
   lastStats    String?
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  /// v2: features the PC reported (JSON array text); null for PCs that never ran v2.
+  features     String?
+  /// v2: last reported PC state (JSON text: keep-awake, scheduled action).
+  state        String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
   pairingCodes PairingCode[]
   commands     Command[]
+  activity     ActivityEvent[]
 
   @@index([userId])
 }
@@ -134,6 +139,23 @@ model Screenshot {
   createdAt DateTime @default(now())
 
   @@index([createdAt])
+}
+
+/// v2 security timeline reported by the PC (locked/unlocked, sleep/wake, signed in/out, ...).
+/// Kept for 30 days. `eventId` is the PC's own id for the event, so a re-sent event is ignored.
+model ActivityEvent {
+  id         String   @id @default(uuid())
+  deviceId   String
+  device     Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  userId     String
+  eventId    String
+  type       String
+  occurredAt DateTime
+  createdAt  DateTime @default(now())
+
+  @@unique([deviceId, eventId])
+  @@index([deviceId, occurredAt])
+  @@index([occurredAt])
 }
 
 /// Append-only security/audit trail. Deliberately has no foreign keys so entries

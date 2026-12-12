@@ -33,6 +33,40 @@ describe('Store', () => {
     expect(device?.stats?.cpuPercent).toBe(23);
   });
 
+  it('applies v2 state (features, keep awake, schedule) and live media', () => {
+    const store = new Store();
+    store.setDevices([makeDevice()]);
+    store.apply({
+      type: 'device_status',
+      deviceId: 'dev-1',
+      online: true,
+      paused: false,
+      dryRun: false,
+      lastSeenAt: null,
+      stats: null,
+      features: ['media', 'apps', 'from_the_future'],
+      keepAwake: true,
+      scheduled: { action: 'restart', at: '2026-12-24T22:00:00.000Z' },
+    });
+    store.apply({
+      type: 'device_media',
+      deviceId: 'dev-1',
+      nowPlaying: { title: 'Song', artist: 'Band', app: 'Spotify', status: 'playing', art: null },
+    });
+    let device = store.getState().devices['dev-1'];
+    expect(device?.features).toEqual(['media', 'apps']);
+    expect(device?.keepAwake).toBe(true);
+    expect(device?.scheduled).toEqual({ action: 'restart', at: '2026-12-24T22:00:00.000Z' });
+    expect(device?.nowPlaying?.title).toBe('Song');
+
+    // A v1 server sends none of the v2 fields: the known state stays; going offline stops the music.
+    store.apply({ type: 'device_status', deviceId: 'dev-1', online: false, paused: false, dryRun: false, lastSeenAt: null, stats: null });
+    device = store.getState().devices['dev-1'];
+    expect(device?.keepAwake).toBe(true);
+    expect(device?.scheduled?.action).toBe('restart');
+    expect(device?.nowPlaying).toBeNull();
+  });
+
   it('ignores status for PCs it does not know (never invents devices)', () => {
     const store = new Store();
     store.setDevices([]);

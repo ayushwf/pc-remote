@@ -1,8 +1,17 @@
-import type { BatteryInfo } from '@pc-remote/shared';
-import type { Invocation, RunResult, VolumeOp, VolumeState } from '../types.ts';
+import type { AppInfo, BatteryInfo, Feature, NowPlaying } from '@pc-remote/shared';
+import type { Invocation, MediaAction, ProcessRunner, RunResult, VolumeOp, VolumeState } from '../types.ts';
 
 /** Runs one invocation. Supplied by the executor (applies dry-run to side effects). */
 export type Exec = (invocation: Invocation) => Promise<RunResult>;
+
+/** Starts a long-running read-only helper (see ProcessRunner.spawnLines). */
+export type SpawnLines = NonNullable<ProcessRunner['spawnLines']>;
+
+/** A process with a visible window that may be asked to close. */
+export interface AppTarget {
+  pid: number;
+  name: string;
+}
 
 /** OS-specific implementation of every hard-coded action. */
 export interface PlatformDriver {
@@ -17,6 +26,56 @@ export interface PlatformDriver {
   volume(op: VolumeOp): Promise<VolumeState | null>;
   openUrl(url: string): Promise<void>;
   battery(): Promise<BatteryInfo | null>;
+
+  // ----- v2 ------------------------------------------------------------------------------
+  /** Which v2 OS features work on this machine. Probes are read-only. */
+  probeFeatures(): Promise<Feature[]>;
+  mediaControl(action: MediaAction): Promise<void>;
+  /** Starts watching "now playing"; returns a stop function, or null where unsupported. */
+  watchMedia(spawn: SpawnLines | undefined, onChange: (nowPlaying: NowPlaying | null) => void): (() => void) | null;
+  /** Apps with a visible window (read-only). */
+  listApps(): Promise<AppInfo[]>;
+  /** Asks the app to close its window, like clicking X (it may ask to save first). */
+  closeApp(target: AppTarget): Promise<void>;
+  /** Current screen brightness in percent, or null if it cannot be controlled. */
+  getBrightness(): Promise<number | null>;
+  setBrightness(level: number): Promise<number | null>;
+}
+
+/** Turns a Windows AppUserModelID or process name into something readable ("Spotify"). */
+export function prettyAppName(id: string): string {
+  let name = id.split('!')[0] ?? id;
+  name = name.replace(/\.exe$/i, '');
+  const parts = name.split(/[._]/).filter((part) => part.length > 1 && !/^[0-9a-z]{13}$/.test(part));
+  const known: Record<string, string> = { msedge: 'Microsoft Edge', chrome: 'Chrome', zunemusic: 'Media Player', firefox: 'Firefox' };
+  const last = (parts.at(-1) ?? name).toLowerCase();
+  if (known[last]) return known[last];
+  const pick = parts.at(-1) ?? name;
+  // Some apps (e.g. Firefox) register under a hash-like id.
+  if (/^[0-9A-F]{12,}$/i.test(pick)) return 'Media';
+  return pick.charAt(0).toUpperCase() + pick.slice(1);
+}
+
+/** System and critical processes that must never be closed remotely (lower-case names). */
+export const PROTECTED_PROCESSES: ReadonlySet<string> = new Set([
+  // Windows
+  'system', 'idle', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'svchost', 'dwm', 'explorer',
+  'fontdrvhost', 'sihost', 'ctfmon', 'taskhostw', 'runtimebroker', 'shellexperiencehost', 'startmenuexperiencehost',
+  'searchhost', 'searchapp', 'textinputhost', 'lockapp', 'securityhealthsystray', 'msmpeng', 'taskmgr', 'conhost',
+  'applicationframehost', 'systemsettings', 'logonui', 'userinit', 'audiodg', 'spoolsv',
+  // Shared runtimes that host other apps' windows (closing them breaks the host app)
+  'msedgewebview2', 'webviewhost',
+  // macOS
+  'finder', 'dock', 'systemuiserver', 'loginwindow', 'controlcenter', 'notificationcenter', 'windowserver', 'spotlight',
+  // Linux desktops
+  'gnome-shell', 'plasmashell', 'kwin_x11', 'kwin_wayland', 'xfdesktop', 'xfce4-panel', 'xorg', 'xwayland', 'cinnamon',
+  'mate-panel', 'lxpanel', 'pcmanfm', 'nautilus-desktop',
+  // PC Remote itself
+  'pc remote', 'electron',
+]);
+
+export function isProtectedProcess(name: string): boolean {
+  return PROTECTED_PROCESSES.has(name.trim().toLowerCase().replace(/\.exe$/, ''));
 }
 
 export function isNotFound(err: unknown): boolean {

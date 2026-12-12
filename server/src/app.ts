@@ -18,6 +18,7 @@ import { authRoutes } from './routes/auth.ts';
 import { deviceRoutes } from './routes/devices.ts';
 import { metaRoutes } from './routes/meta.ts';
 import { pairingRoutes } from './routes/pairing.ts';
+import { ActivityService } from './services/activity.ts';
 import { AuditService } from './services/audit.ts';
 import { AuthService } from './services/auth.ts';
 import { CommandService } from './services/commands.ts';
@@ -74,7 +75,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const hub = new Hub();
   const audit = new AuditService(db, clock, app.log);
   const tokens = new AccessTokenService(config.jwtSecret, config.accessTokenTtlSeconds, clock);
-  const commands = new CommandService(db, clock, hub, audit, config, app.log);
+  const activity = new ActivityService(db, clock);
+  const commands = new CommandService(db, clock, hub, audit, config, app.log, activity);
   const devices = new DeviceService(db, clock, hub, audit, commands);
   const pairing = new PairingService(db, clock, hub, audit, devices, config);
   const auth = new AuthService(db, clock, tokens, hub, audit, config);
@@ -84,7 +86,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     db,
     hub,
     tokens,
-    services: { audit, auth, devices, pairing, commands },
+    services: { audit, auth, devices, pairing, commands, activity },
   };
   app.decorate('ctx', ctx);
   app.decorateRequest('userAuth', null);

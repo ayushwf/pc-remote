@@ -95,6 +95,10 @@ export function registerIpc(deps: IpcDeps): void {
     service.setPaused(paused);
     return null;
   });
+  handle('agent:set-keep-awake', z.boolean(), (enabled) => {
+    service.setKeepAwake(enabled);
+    return null;
+  });
   handle('agent:set-auto-start', z.boolean(), (enabled) => {
     deps.setAutoStart(enabled);
     return null;
@@ -134,6 +138,10 @@ export function registerIpc(deps: IpcDeps): void {
     const notice = deps.ui.noticeFor(event.sender.id);
     if (notice && typeof proceed === 'boolean') notice.respond(proceed);
   });
+
+  // ----- Find my PC window --------------------------------------------------------
+  ipcMain.handle('find:get-info', (event) => deps.ui.findFor(event.sender.id)?.info ?? null);
+  ipcMain.on('find:found', (event) => deps.ui.findFor(event.sender.id)?.found());
 
   // ----- message window ---------------------------------------------------------
   ipcMain.handle('message:get-info', (event) => deps.ui.messageFor(event.sender.id)?.info ?? null);

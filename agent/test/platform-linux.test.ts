@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { createLinuxDriver, type LinuxEnvironment, type LinuxFs, readLinuxBattery } from '../src/core/platform/linux.ts';
+import {
+  createLinuxDriver,
+  type LinuxEnvironment,
+  type LinuxFs,
+  parseBrightnessctl,
+  parsePlayerctlLine,
+  parseWmctrl,
+  readLinuxBattery,
+} from '../src/core/platform/linux.ts';
 import { enoent, liveExec, mockRunner, type RunHandler } from './helpers.ts';
 
 const env: LinuxEnvironment = { sessionId: 'c2', username: 'alice' };
@@ -126,5 +134,58 @@ describe('Linux command mapping', () => {
     expect(await readLinuxBattery(fs)).toEqual({ percent: 64, charging: false });
     const noBattery: LinuxFs = { readdir: async () => ['AC'], readFile: fs.readFile };
     expect(await readLinuxBattery(noBattery)).toBeNull();
+  });
+});
+
+describe('Linux v2', () => {
+  it('controls media with playerctl and reads the track from a fixed format', async () => {
+    const { driver, calls } = setup();
+    await driver.mediaControl('play_pause');
+    await driver.mediaControl('next');
+    expect(calls.map(({ file, args }) => [file, ...args])).toEqual([
+      ['playerctl', 'play-pause'],
+      ['playerctl', 'next'],
+    ]);
+    expect(parsePlayerctlLine('Playing\tspotify\tSong\tBand\tAlbum\n')).toEqual({
+      title: 'Song',
+      artist: 'Band',
+      album: 'Album',
+      app: 'Spotify',
+      status: 'playing',
+      art: null,
+    });
+    expect(parsePlayerctlLine('Stopped\tvlc\t\t\t')).toBeNull();
+  });
+
+  it('only offers what the installed tools support', async () => {
+    const none = setup(({ file }) => {
+      throw enoent(file);
+    });
+    expect(await none.driver.probeFeatures()).toEqual([]);
+    const all = setup(({ file }) => ({ stdout: file === 'brightnessctl' ? 'intel_backlight,backlight,400,40%,1000\n' : 'ok\n', stderr: '' }));
+    expect(await all.driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps', 'brightness']);
+  });
+
+  it('lists windows with wmctrl and closes only the windows of the given process', async () => {
+    const fs: LinuxFs = {
+      readdir: async () => [],
+      readFile: async (path) => (path === '/proc/4242/comm' ? 'gedit\n' : 'firefox\n'),
+    };
+    const wmctrl = '0x03a00003  0 4242   host notes.txt - gedit\n0x04000007 -1 900 host Top panel\n0x05000001  1 5151   host News - Firefox\n';
+    const { runner, calls } = mockRunner(() => ({ stdout: wmctrl, stderr: '' }));
+    const driver = createLinuxDriver(liveExec(runner), env, fs);
+    expect(await driver.listApps()).toEqual([
+      { pid: 4242, name: 'gedit', title: 'notes.txt - gedit', icon: null },
+      { pid: 5151, name: 'firefox', title: 'News - Firefox', icon: null },
+    ]);
+    await driver.closeApp({ pid: 4242, name: 'gedit' });
+    expect(calls.at(-1)).toMatchObject({ file: 'wmctrl', args: ['-ic', '0x03a00003'] });
+    await expect(driver.closeApp({ pid: 777, name: 'x' })).rejects.toThrow('no open window');
+  });
+
+  it('parses wmctrl and brightnessctl output', () => {
+    expect(parseWmctrl('garbage\n0x1 0 0 host no pid')).toEqual([]);
+    expect(parseBrightnessctl('intel_backlight,backlight,400,40%,1000')).toBe(40);
+    expect(parseBrightnessctl('')).toBeNull();
   });
 });

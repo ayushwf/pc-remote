@@ -13,22 +13,26 @@
 import {
   type AgentCommandResult,
   type AgentCommandResultMessage,
+  COMMAND_FEATURE,
+  COMMAND_META,
   type CommandDto,
   type CommandRequest,
   type CommandResult,
   type CommandType,
   SCREENSHOT_MAX_BYTES,
+  scheduleTimeError,
 } from '@pc-remote/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../config.ts';
 import type { Db } from '../db.ts';
 import type { Command } from '../generated/prisma/client.ts';
 import type { Clock } from '../lib/clock.ts';
-import { notFound } from '../lib/errors.ts';
+import { notFound, notSupported, validationError } from '../lib/errors.ts';
 import type { Hub } from '../ws/hub.ts';
+import type { ActivityService } from './activity.ts';
 import type { AuditService } from './audit.ts';
 import type { RequestMeta } from './auth.ts';
-import { toCommandDto } from './dto.ts';
+import { parseStoredFeatures, toCommandDto } from './dto.ts';
 
 /** Result kinds an agent may report for each command type. */
 const ALLOWED_RESULT_KINDS: Record<CommandType, readonly AgentCommandResult['kind'][]> = {
@@ -46,10 +50,40 @@ const ALLOWED_RESULT_KINDS: Record<CommandType, readonly AgentCommandResult['kin
   screenshot: ['screenshot'],
   open_url: ['message'],
   system_status: ['status'],
+  media_play_pause: ['media', 'message'],
+  media_next: ['media', 'message'],
+  media_previous: ['media', 'message'],
+  list_apps: ['apps'],
+  close_app: ['message'],
+  find_pc: ['message'],
+  brightness_up: ['brightness', 'message'],
+  brightness_down: ['brightness', 'message'],
+  brightness_set: ['brightness', 'message'],
+  keep_awake: ['keep_awake', 'message'],
+  clipboard_set: ['message'],
+  schedule_action: ['scheduled', 'message'],
 };
 
 /** Commands whose success is meaningless without a result payload. */
-const RESULT_REQUIRED: ReadonlySet<CommandType> = new Set(['screenshot', 'system_status']);
+const RESULT_REQUIRED: ReadonlySet<CommandType> = new Set(['screenshot', 'system_status', 'list_apps']);
+
+/**
+ * Clipboard text can be sensitive (people send passwords to their own PC): it is never written
+ * to the audit log, and it is removed from the command row once the command has finished.
+ */
+function paramsForAudit(request: CommandRequest): Record<string, unknown> {
+  return request.type === 'clipboard_set' ? { length: request.params.text.length } : request.params;
+}
+
+function scrubbedParams(type: string, params: string): string | null {
+  if (type !== 'clipboard_set') return null;
+  try {
+    const text = (JSON.parse(params) as { text?: unknown }).text;
+    return JSON.stringify({ length: typeof text === 'string' ? text.length : 0 });
+  } catch {
+    return JSON.stringify({});
+  }
+}
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
@@ -77,6 +111,7 @@ export class CommandService {
     private readonly audit: AuditService,
     private readonly config: AppConfig,
     private readonly log: FastifyBaseLogger,
+    private readonly activity?: ActivityService,
   ) {}
 
   /** Starts the periodic sweeper (backstop for the per-command timers, e.g. after a restart). */
@@ -99,11 +134,30 @@ export class CommandService {
   async create(userId: string, deviceId: string, request: CommandRequest, meta: RequestMeta): Promise<CommandDto> {
     const device = await this.db.device.findFirst({
       where: { id: deviceId, userId, revoked: false, pairedAt: { not: null } },
-      select: { id: true },
+      select: { id: true, features: true },
     });
     if (!device) throw notFound('Device not found');
 
+    // v2 commands only go to PCs that support them (a v1 PC would reject them anyway).
+    const required = COMMAND_FEATURE[request.type];
+    if (required) {
+      const live = this.hub.liveStatus(deviceId);
+      const features = live.features ?? parseStoredFeatures(device.features);
+      if (!features.includes(required)) {
+        const label = COMMAND_META[request.type].label;
+        throw notSupported(
+          features.length === 0
+            ? `${label} needs the newest PC Remote on this PC. Update it there, then try again.`
+            : `${label} is not supported on this PC.`,
+        );
+      }
+    }
     const now = this.clock.now();
+    if (request.type === 'schedule_action') {
+      const problem = scheduleTimeError(Date.parse(request.params.at), now.getTime());
+      if (problem) throw validationError(problem);
+    }
+
     const command = await this.db.command.create({
       data: {
         deviceId,
@@ -121,7 +175,7 @@ export class CommandService {
       deviceId,
       commandId: command.id,
       ip: meta.ip,
-      detail: { type: request.type, params: request.params },
+      detail: { type: request.type, params: paramsForAudit(request) },
     });
     this.publish(command);
     this.scheduleExpiry(command.id, command.expiresAt);
@@ -231,6 +285,7 @@ export class CommandService {
           error,
           result: stored ? JSON.stringify(stored) : null,
           completedAt: now,
+          ...this.scrub(command),
         },
       });
       if (res.count !== 1) return false;
@@ -297,6 +352,7 @@ export class CommandService {
       data: { status: 'expired', error: EXPIRED_MESSAGE, completedAt: now },
     });
     if (res.count !== 1) return;
+    await this.scrubStored(commandId);
     this.clearTimer(this.expiryTimers, commandId);
     const row = await this.db.command.findUnique({ where: { id: commandId } });
     if (!row) return;
@@ -318,6 +374,7 @@ export class CommandService {
       data: { status: 'failed', error: RESULT_TIMEOUT_MESSAGE, completedAt: now },
     });
     if (res.count !== 1) return;
+    await this.scrubStored(commandId);
     this.clearTimer(this.resultTimers, commandId);
     const row = await this.db.command.findUnique({ where: { id: commandId } });
     if (!row) return;
@@ -344,6 +401,7 @@ export class CommandService {
         data: { status: 'failed', error: reason, completedAt: now },
       });
       if (res.count !== 1) continue;
+      await this.scrubStored(id);
       this.clearTimer(this.expiryTimers, id);
       this.clearTimer(this.resultTimers, id);
       const row = await this.db.command.findUnique({ where: { id } });
@@ -378,6 +436,19 @@ export class CommandService {
     });
     if (!shot) throw notFound('Screenshot not found');
     return { mime: shot.mime, data: Buffer.from(shot.data) };
+  }
+
+  /** Extra update data that removes sensitive parameters from a finished command. */
+  private scrub(command: Pick<Command, 'type' | 'params'>): { params?: string } {
+    const params = scrubbedParams(command.type, command.params);
+    return params === null ? {} : { params };
+  }
+
+  private async scrubStored(commandId: string): Promise<void> {
+    const row = await this.db.command.findUnique({ where: { id: commandId }, select: { type: true, params: true } });
+    if (!row) return;
+    const params = scrubbedParams(row.type, row.params);
+    if (params !== null) await this.db.command.update({ where: { id: commandId }, data: { params } });
   }
 
   private publish(command: Command): void {
@@ -419,5 +490,6 @@ export class CommandService {
     const dayAgo = new Date(now.getTime() - 86_400_000);
     await this.db.pairingCode.deleteMany({ where: { expiresAt: { lt: dayAgo } } });
     await this.db.refreshToken.deleteMany({ where: { expiresAt: { lt: dayAgo } } });
+    await this.activity?.deleteExpired(now);
   }
 }

@@ -50,6 +50,9 @@ export function fakeUi(overrides: Partial<AgentUi> = {}): AgentUi {
       data: encodePng(1, 1, new Uint8Array([255, 0, 0, 255])),
     })),
     notify: vi.fn(),
+    findPc: vi.fn(async () => 'found' as const),
+    writeClipboard: vi.fn(async () => undefined),
+    setKeepAwake: vi.fn(),
     ...overrides,
   };
 }

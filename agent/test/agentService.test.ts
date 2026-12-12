@@ -10,7 +10,9 @@ import { type WebSocket, WebSocketServer } from 'ws';
 import { AgentService } from '../src/core/agentService.ts';
 import { rawDataToText } from '../src/core/connection.ts';
 import { MemoryCredentialStore, type StoredCredentials } from '../src/core/credentials.ts';
+import { DRY_RUN_TRACK } from '../src/core/executor.ts';
 import { silentLogger } from '../src/core/logger.ts';
+import { MemoryStateStore } from '../src/core/stateStore.ts';
 import { fakeUi, mockRunner } from './helpers.ts';
 
 type Json = Record<string, unknown>;
@@ -95,7 +97,7 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 
 const CONFIG = { webUrl: 'http://web.test', serverVersion: '1.0.0', commandTtlSeconds: 60, pairingCodeTtlSeconds: 300 };
 
-async function setup(options: { credentials?: StoredCredentials | null; fetchImpl?: typeof fetch } = {}) {
+async function setup(options: { credentials?: StoredCredentials | null; fetchImpl?: typeof fetch; stateStore?: MemoryStateStore } = {}) {
   const relay = await startRelay();
   cleanups.push(() => relay.close());
   const store = new MemoryCredentialStore(
@@ -121,6 +123,7 @@ async function setup(options: { credentials?: StoredCredentials | null; fetchImp
     fetchImpl: options.fetchImpl ?? (async () => jsonResponse(CONFIG)),
     onPaired,
     connectionOptions: { backoff: { baseMs: 20, maxMs: 100, jitter: 0 }, livenessTimeoutMs: 5000, replacedDelayMs: 50 },
+    ...(options.stateStore ? { stateStore: options.stateStore } : {}),
   });
   cleanups.push(() => service.dispose());
   return { relay, store, service, ui, runner, onPaired };
@@ -145,7 +148,18 @@ describe('agent service with a relay', () => {
     const { relay, service } = await setup();
     await service.init();
     const { connection, auth } = await connectAndAuth(relay);
-    expect(auth).toEqual({ type: 'auth', token: TOKEN, agentVersion: '1.0.0-test', paused: false, dryRun: true });
+    expect(auth).toEqual({
+      type: 'auth',
+      token: TOKEN,
+      agentVersion: '1.0.0-test',
+      paused: false,
+      dryRun: true,
+      // v2 additions (a v1 server ignores them)
+      protocol: 2,
+      features: expect.arrayContaining(['media', 'now_playing', 'apps', 'find_pc', 'brightness', 'keep_awake', 'clipboard', 'schedule', 'activity']),
+      keepAwake: false,
+      scheduled: null,
+    });
     const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat');
     expect(heartbeat).toMatchObject({ paused: false, dryRun: true });
     expect(() => systemStatsSchema.parse(heartbeat.stats)).not.toThrow();
@@ -309,5 +323,100 @@ describe('sign-in and registration', () => {
     expect(service.snapshot()).toMatchObject({ phase: 'ready', deviceName: 'Gaming PC', paired: false });
     const { auth } = await connectAndAuth(relay, false);
     expect(auth.token).toBe(TOKEN);
+  });
+});
+
+describe('agent service, protocol 2', () => {
+  async function v2Auth(relay: Awaited<ReturnType<typeof startRelay>>) {
+    const connection = await relay.nextConnection();
+    const auth = await connection.inbox.next((m) => m.type === 'auth');
+    connection.send({ type: 'auth_ok', deviceId: 'dev-1', name: 'Test PC', paired: true, heartbeatIntervalMs: 60_000, protocol: 2 });
+    return { connection, auth };
+  }
+
+  it('sends activity events and forgets them once the server confirms them', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    await service.init();
+    const { connection } = await v2Auth(relay);
+    service.recordActivity('lock', 1_700_000_000_000);
+    const message = await connection.inbox.next((m) => m.type === 'activity');
+    const events = message.events as Array<{ id: string; type: string; at: number }>;
+    expect(events).toEqual([{ id: expect.stringMatching(/^[0-9a-f-]{36}$/), type: 'lock', at: 1_700_000_000_000 }]);
+    expect(stateStore.current.activity).toHaveLength(1);
+    connection.send({ type: 'activity_ack', ids: [events[0]?.id] });
+    await vi.waitFor(() => expect(stateStore.current.activity).toEqual([]));
+  });
+
+  it('keeps events recorded while offline and sends them after connecting', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    service.recordActivity('wake', 1_700_000_100_000);
+    await service.init();
+    const { connection } = await v2Auth(relay);
+    const message = await connection.inbox.next((m) => m.type === 'activity');
+    expect(message.events).toEqual([expect.objectContaining({ type: 'wake', at: 1_700_000_100_000 })]);
+  });
+
+  it('sends what is playing (simulated in dry-run mode)', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection } = await v2Auth(relay);
+    const media = await connection.inbox.next((m) => m.type === 'media');
+    expect(media.nowPlaying).toEqual(DRY_RUN_TRACK);
+  });
+
+  it('never sends v2 messages to a v1 server', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    await service.init();
+    const { connection } = await connectAndAuth(relay);
+    service.recordActivity('unlock');
+    await expect(connection.inbox.next((m) => m.type === 'activity' || m.type === 'media', 300)).rejects.toThrow('Timed out');
+    // Kept for later, in case the server is upgraded.
+    expect(stateStore.current.activity).toHaveLength(1);
+  });
+
+  it('restores a scheduled action and keep-awake after PC Remote restarts', async () => {
+    const at = Date.now() + 3_600_000;
+    const stateStore = new MemoryStateStore({ scheduled: { action: 'restart', at }, keepAwake: true });
+    const { relay, service, ui } = await setup({ stateStore });
+    await service.init();
+    expect(service.snapshot()).toMatchObject({ scheduled: { action: 'restart', at }, keepAwake: true });
+    expect(ui.setKeepAwake).not.toHaveBeenCalled(); // dry run: simulated only
+    const { auth } = await v2Auth(relay);
+    expect(auth).toMatchObject({ scheduled: { action: 'restart', at }, keepAwake: true });
+  });
+
+  it('saves a schedule set from the phone and reports it right away', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    await service.init();
+    const { connection } = await v2Auth(relay);
+    const at = new Date(Date.now() + 2 * 3_600_000);
+    connection.send(commandMessage('s-1', { type: 'schedule_action', params: { action: 'sleep', at: at.toISOString() } }));
+    const result = await connection.inbox.next((m) => m.type === 'command_result' && m.commandId === 's-1');
+    expect(result).toMatchObject({ success: true, result: { kind: 'scheduled', executeAt: at.getTime() } });
+    expect(stateStore.current.scheduled).toEqual({ action: 'sleep', at: at.getTime() });
+    const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat' && m.scheduled !== null);
+    expect(heartbeat.scheduled).toEqual({ action: 'sleep', at: at.getTime() });
+
+    connection.send(commandMessage('s-2', { type: 'cancel_shutdown', params: {} }));
+    await connection.inbox.next((m) => m.type === 'command_result' && m.commandId === 's-2');
+    expect(stateStore.current.scheduled).toBeNull();
+    expect(service.snapshot().scheduled).toBeNull();
+  });
+
+  it('turns keep-awake on from the phone and remembers it', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    await service.init();
+    const { connection } = await v2Auth(relay);
+    connection.send(commandMessage('k-1', { type: 'keep_awake', params: { enabled: true } }));
+    await connection.inbox.next((m) => m.type === 'command_result' && m.commandId === 'k-1');
+    expect(service.snapshot().keepAwake).toBe(true);
+    expect(stateStore.current.keepAwake).toBe(true);
+    const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat' && m.keepAwake === true);
+    expect(heartbeat.keepAwake).toBe(true);
   });
 });

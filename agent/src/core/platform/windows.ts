@@ -4,9 +4,9 @@
  * values (volume level) reach the script only through environment variables, never by
  * string interpolation.
  */
-import type { BatteryInfo } from '@pc-remote/shared';
-import type { Invocation, VolumeOp, VolumeState } from '../types.ts';
-import { clampPercent, type Exec, type PlatformDriver } from './driver.ts';
+import { type AppInfo, APPS_MAX, type BatteryInfo, type Feature, type NowPlaying, nowPlayingSchema } from '@pc-remote/shared';
+import type { Invocation, MediaAction, VolumeOp, VolumeState } from '../types.ts';
+import { clampPercent, type Exec, type PlatformDriver, prettyAppName } from './driver.ts';
 
 /** Core Audio (IAudioEndpointVolume) volume control. Reads PCREMOTE_VOLUME_OP/VALUE. */
 export const VOLUME_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
@@ -81,6 +81,160 @@ export const SLEEP_SCRIPT =
 export const BATTERY_SCRIPT =
   'Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1 -Property EstimatedChargeRemaining, BatteryStatus | ConvertTo-Json -Compress';
 
+/** Loads WinRT async support and the media session manager (shared by the media scripts). */
+const WINRT_PRELUDE = String.raw`Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation${'`'}1' })[0]
+function Await($operation, [Type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation)); [void]$task.Wait(5000); $task.Result }
+$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$manager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+`;
+
+/**
+ * Play/pause, next, previous through the system media session (works with Spotify, browsers,
+ * VLC, ...). Without a session it presses the keyboard media key instead. Reads PCREMOTE_MEDIA_ACTION.
+ */
+export const MEDIA_CONTROL_SCRIPT = String.raw`$action = [string]$env:PCREMOTE_MEDIA_ACTION
+if ($action -notin @('playpause', 'next', 'previous')) { throw 'Unknown media action' }
+$done = $false
+try {
+${WINRT_PRELUDE}
+  $session = $manager.GetCurrentSession()
+  if ($session) {
+    switch ($action) {
+      'playpause' { $done = Await ($session.TryTogglePlayPauseAsync()) ([bool]) }
+      'next'      { $done = Await ($session.TrySkipNextAsync()) ([bool]) }
+      'previous'  { $done = Await ($session.TrySkipPreviousAsync()) ([bool]) }
+    }
+  }
+} catch { $done = $false }
+if (-not $done) {
+  $key = switch ($action) { 'playpause' { 0xB3 } 'next' { 0xB0 } 'previous' { 0xB1 } }
+  Add-Type -Namespace PcRemote -Name MediaKeys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);'
+  [PcRemote.MediaKeys]::keybd_event([byte]$key, 0, 0, [UIntPtr]::Zero)
+  [PcRemote.MediaKeys]::keybd_event([byte]$key, 0, 2, [UIntPtr]::Zero)
+}
+'ok'
+`;
+
+/**
+ * Long-running, read-only watcher: prints one JSON line (or "null") whenever what is playing
+ * changes. Album art is resized to 160 px and only re-read when the track changes.
+ */
+export const MEDIA_WATCH_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+${WINRT_PRELUDE}
+$null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$last = ''
+$artKey = ''
+$art = $null
+while ($true) {
+  $out = $null
+  try {
+    $session = $manager.GetCurrentSession()
+    if ($session) {
+      $props = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+      $key = "$($session.SourceAppUserModelId)|$($props.Title)|$($props.Artist)"
+      if ($key -ne $artKey) {
+        $artKey = $key
+        $art = $null
+        if ($props.Thumbnail) {
+          try {
+            $stream = Await ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+            $source = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+            $image = [System.Drawing.Image]::FromStream($source)
+            $bitmap = New-Object System.Drawing.Bitmap 160, 160
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $graphics.DrawImage($image, 0, 0, 160, 160)
+            $memory = New-Object System.IO.MemoryStream
+            $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            if ($memory.Length -le 45000) { $art = 'data:image/jpeg;base64,' + [Convert]::ToBase64String($memory.ToArray()) }
+            $graphics.Dispose(); $bitmap.Dispose(); $image.Dispose(); $source.Dispose()
+          } catch { $art = $null }
+        }
+      }
+      $status = switch ([int]$session.GetPlaybackInfo().PlaybackStatus) { 4 { 'playing' } 5 { 'paused' } default { 'stopped' } }
+      $out = [ordered]@{ title = [string]$props.Title; artist = [string]$props.Artist; album = [string]$props.AlbumTitle; app = [string]$session.SourceAppUserModelId; status = $status; art = $art }
+    }
+  } catch { $out = $null }
+  $json = if ($out) { ConvertTo-Json -Compress -InputObject $out } else { 'null' }
+  if ($json -ne $last) { [Console]::Out.WriteLine($json); [Console]::Out.Flush(); $last = $json }
+  Start-Sleep -Seconds 2
+}
+`;
+
+/**
+ * Read-only: processes whose main window is really shown (visible and not cloaked, which hides
+ * suspended Store apps and tool windows), with a small icon where Windows provides one.
+ */
+export const LIST_APPS_SCRIPT = String.raw`Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace PcRemote -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);'
+function Test-Shown([IntPtr]$handle) {
+  if (-not [PcRemote.Win]::IsWindowVisible($handle)) { return $false }
+  $cloaked = 0
+  $null = [PcRemote.Win]::DwmGetWindowAttribute($handle, 14, [ref]$cloaked, 4)
+  return $cloaked -eq 0
+}
+$apps = @(Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -and (Test-Shown $_.MainWindowHandle) } | Sort-Object ProcessName | Select-Object -First ${APPS_MAX})
+$result = foreach ($p in $apps) {
+  $icon = $null
+  try {
+    if ($p.Path) {
+      $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($p.Path)
+      if ($ico) {
+        $bitmap = New-Object System.Drawing.Bitmap $ico.ToBitmap(), 24, 24
+        $memory = New-Object System.IO.MemoryStream
+        $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png)
+        if ($memory.Length -le 8000) { $icon = 'data:image/png;base64,' + [Convert]::ToBase64String($memory.ToArray()) }
+        $bitmap.Dispose(); $ico.Dispose()
+      }
+    }
+  } catch { $icon = $null }
+  [ordered]@{ pid = $p.Id; name = $p.ProcessName; label = [string]$p.Description; title = $p.MainWindowTitle; icon = $icon }
+}
+ConvertTo-Json -Compress -Depth 3 -InputObject @($result)
+`;
+
+/**
+ * Asks one app to close its main window (WM_CLOSE, exactly like clicking X), after checking that
+ * the process still has the expected name and a window. Reads PCREMOTE_APP_PID/NAME.
+ */
+export const CLOSE_APP_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+$id = 0
+if ($env:PCREMOTE_APP_PID -match '^\d{1,10}$') { $id = [int]$env:PCREMOTE_APP_PID }
+$p = Get-Process -Id $id
+if ($p.ProcessName -ne [string]$env:PCREMOTE_APP_NAME) { throw 'That app is no longer running.' }
+if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw 'That app has no open window.' }
+if (-not $p.CloseMainWindow()) { throw 'The app did not accept the request to close.' }
+'ok'
+`;
+
+/**
+ * Read-only: brightness of the built-in screen (laptops); prints nothing on desktops. Always
+ * exits 0: a silenced WMI error would otherwise leave PowerShell's exit code at 1.
+ */
+export const BRIGHTNESS_GET_SCRIPT = String.raw`$level = ''
+try {
+  $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1
+  if ($b) { $level = [string][int]$b.CurrentBrightness }
+} catch { $level = '' }
+$level
+exit 0
+`;
+
+/** Sets the built-in screen's brightness. Reads PCREMOTE_BRIGHTNESS (0-100). */
+export const BRIGHTNESS_SET_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+$level = 0
+if ($env:PCREMOTE_BRIGHTNESS -match '^\d{1,3}$') { $level = [Math]::Min(100, [int]$env:PCREMOTE_BRIGHTNESS) }
+$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1
+if (-not $m) { throw 'This screen does not support brightness control.' }
+$null = Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$level }
+$b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1
+[int]$b.CurrentBrightness
+`;
+
+const MEDIA_ACTION_ARG: Record<MediaAction, string> = { play_pause: 'playpause', next: 'next', previous: 'previous' };
+
 /** PowerShell's -EncodedCommand takes base64 of the UTF-16LE script text. */
 export function encodePowerShell(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
@@ -130,6 +284,8 @@ export function windowsInvocations(paths: WindowsPaths = windowsPaths()) {
       let name: string;
       let value = 0;
       switch (op.kind) {
+        case 'get':
+          return powershell(paths, VOLUME_SCRIPT, false, { PCREMOTE_VOLUME_OP: 'get', PCREMOTE_VOLUME_VALUE: '0' });
         case 'up':
         case 'down':
           name = op.kind;
@@ -151,7 +307,74 @@ export function windowsInvocations(paths: WindowsPaths = windowsPaths()) {
     // FileProtocolHandler hands the (validated, normalised) URL to the default browser.
     openUrl: (url: string): Invocation => ({ file: rundll32, args: ['url.dll,FileProtocolHandler', url], sideEffect: true }),
     battery: (): Invocation => powershell(paths, BATTERY_SCRIPT, false),
+    mediaControl: (action: MediaAction): Invocation =>
+      powershell(paths, MEDIA_CONTROL_SCRIPT, true, { PCREMOTE_MEDIA_ACTION: MEDIA_ACTION_ARG[action] }),
+    mediaWatch: (): Invocation => powershell(paths, MEDIA_WATCH_SCRIPT, false),
+    listApps: (): Invocation => powershell(paths, LIST_APPS_SCRIPT, false),
+    closeApp: (pid: number, name: string): Invocation =>
+      powershell(paths, CLOSE_APP_SCRIPT, true, { PCREMOTE_APP_PID: String(pid), PCREMOTE_APP_NAME: name }),
+    getBrightness: (): Invocation => powershell(paths, BRIGHTNESS_GET_SCRIPT, false),
+    setBrightness: (level: number): Invocation =>
+      powershell(paths, BRIGHTNESS_SET_SCRIPT, true, { PCREMOTE_BRIGHTNESS: String(clampPercent(level)) }),
   };
+}
+
+/** Parses one line of the media watcher (null = nothing playing / unreadable). */
+export function parseWindowsNowPlaying(line: string): NowPlaying | null {
+  try {
+    const raw = JSON.parse(line.trim()) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return null;
+    const title = typeof raw.title === 'string' ? raw.title.slice(0, 300) : '';
+    if (!title) return null;
+    const track = {
+      title,
+      artist: typeof raw.artist === 'string' ? raw.artist.slice(0, 300) : '',
+      ...(typeof raw.album === 'string' && raw.album ? { album: raw.album.slice(0, 300) } : {}),
+      app: prettyAppName(typeof raw.app === 'string' ? raw.app : '').slice(0, 120),
+      status: raw.status,
+    };
+    const parsed = nowPlayingSchema.safeParse({ ...track, art: typeof raw.art === 'string' ? raw.art : null });
+    if (parsed.success) return parsed.data;
+    // Keep the track even if the artwork was unusable.
+    const withoutArt = nowPlayingSchema.safeParse({ ...track, art: null });
+    return withoutArt.success ? withoutArt.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Parses the app list printed by LIST_APPS_SCRIPT. */
+export function parseWindowsApps(stdout: string): AppInfo[] {
+  const text = stdout.trim();
+  if (!text) return [];
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(data) ? data : [data];
+  const apps: AppInfo[] = [];
+  for (const item of list.slice(0, APPS_MAX)) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    if (typeof raw.pid !== 'number' || typeof raw.name !== 'string' || !raw.name) continue;
+    const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 128) : undefined;
+    const icon = typeof raw.icon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(raw.icon) && raw.icon.length <= 12_000 ? raw.icon : null;
+    apps.push({
+      pid: raw.pid,
+      name: raw.name.slice(0, 128),
+      ...(label ? { label } : {}),
+      title: typeof raw.title === 'string' ? raw.title.slice(0, 300) : '',
+      icon,
+    });
+  }
+  return apps;
+}
+
+function parseLevel(stdout: string): number | null {
+  const match = /(\d{1,3})\s*$/.exec(stdout.trim());
+  return match ? clampPercent(Number(match[1])) : null;
 }
 
 export function parseWindowsVolume(stdout: string): VolumeState | null {
@@ -198,5 +421,33 @@ export function createWindowsDriver(exec: Exec, paths: WindowsPaths = windowsPat
     volume: async (op) => parseWindowsVolume((await exec(inv.volume(op))).stdout),
     openUrl: async (url) => void (await exec(inv.openUrl(url))),
     battery: async () => parseWindowsBattery((await exec(inv.battery())).stdout),
+    probeFeatures: async () => {
+      // The media session and app windows work on every supported Windows version; brightness
+      // only where the screen supports it (typically laptops).
+      const features: Feature[] = ['media', 'now_playing', 'apps'];
+      try {
+        if (parseLevel((await exec(inv.getBrightness())).stdout) !== null) features.push('brightness');
+      } catch {
+        // No brightness control on this PC.
+      }
+      return features;
+    },
+    mediaControl: async (action) => void (await exec(inv.mediaControl(action))),
+    watchMedia: (spawn, onChange) => {
+      if (!spawn) return null;
+      const invocation = inv.mediaWatch();
+      const process = spawn(
+        invocation.file,
+        invocation.args,
+        {},
+        (line) => onChange(parseWindowsNowPlaying(line)),
+        () => onChange(null),
+      );
+      return () => process.stop();
+    },
+    listApps: async () => parseWindowsApps((await exec(inv.listApps())).stdout),
+    closeApp: async (target) => void (await exec(inv.closeApp(target.pid, target.name))),
+    getBrightness: async () => parseLevel((await exec(inv.getBrightness())).stdout),
+    setBrightness: async (level) => parseLevel((await exec(inv.setBrightness(level))).stdout),
   };
 }

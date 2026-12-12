@@ -1,17 +1,23 @@
 /** Mapping from database rows to the API DTOs defined in @pc-remote/shared. */
 import {
+  type ActivityDto,
+  activityTypeSchema,
   type CommandDto,
   commandResultSchema,
   commandStatusSchema,
   commandTypeSchema,
   type DeviceDto,
+  type Feature,
+  featureListSchema,
   platformSchema,
+  type ScheduledState,
+  scheduledStateSchema,
   type SystemStats,
   systemStatsSchema,
   type UserDto,
 } from '@pc-remote/shared';
 import { z } from 'zod';
-import type { Command, Device, User } from '../generated/prisma/client.ts';
+import type { ActivityEvent, Command, Device, User } from '../generated/prisma/client.ts';
 import type { LiveStatus } from '../ws/hub.ts';
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
@@ -35,7 +41,27 @@ export function parseStoredStats(value: string | null): SystemStats | null {
   return parseJsonColumn(systemStatsSchema, value);
 }
 
+/** v2 state stored per device (last known, so the phone can show it while the PC is offline). */
+export const storedStateSchema = z.object({
+  keepAwake: z.boolean().default(false),
+  scheduled: scheduledStateSchema.nullable().default(null),
+});
+export type StoredState = z.infer<typeof storedStateSchema>;
+
+export function parseStoredFeatures(value: string | null): Feature[] {
+  return parseJsonColumn(featureListSchema, value) ?? [];
+}
+
+export function parseStoredState(value: string | null): StoredState {
+  return parseJsonColumn(storedStateSchema, value) ?? { keepAwake: false, scheduled: null };
+}
+
+function scheduledDto(scheduled: ScheduledState | null): DeviceDto['scheduled'] {
+  return scheduled ? { action: scheduled.action, at: new Date(scheduled.at).toISOString() } : null;
+}
+
 export function toDeviceDto(device: Device, live: LiveStatus, now: Date): DeviceDto {
+  const stored = parseStoredState(device.state);
   return {
     id: device.id,
     name: device.name,
@@ -50,7 +76,15 @@ export function toDeviceDto(device: Device, live: LiveStatus, now: Date): Device
     pairedAt: iso(device.pairedAt),
     createdAt: device.createdAt.toISOString(),
     stats: live.stats ?? parseStoredStats(device.lastStats),
+    features: live.features ?? parseStoredFeatures(device.features),
+    keepAwake: live.keepAwake ?? stored.keepAwake,
+    scheduled: scheduledDto(live.scheduled === undefined ? stored.scheduled : live.scheduled),
+    nowPlaying: live.nowPlaying,
   };
+}
+
+export function toActivityDto(event: ActivityEvent): ActivityDto {
+  return { id: event.id, type: activityTypeSchema.parse(event.type), at: event.occurredAt.toISOString() };
 }
 
 const paramsSchema = z.record(z.string(), z.unknown());

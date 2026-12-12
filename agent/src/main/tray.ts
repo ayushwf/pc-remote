@@ -5,6 +5,7 @@ import { paths } from './paths.ts';
 export interface TrayActions {
   open(): void;
   setPaused(paused: boolean): void;
+  setKeepAwake(enabled: boolean): void;
   cancelShutdown(): void;
   signOut(): void;
   quit(): void;
@@ -34,8 +35,11 @@ function trayStatus(snapshot: AgentSnapshot): TrayStatus {
 
 function minutesLeft(at: number): string {
   const minutes = Math.max(0, Math.ceil((at - Date.now()) / 60_000));
+  if (minutes > 120) return `at ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   return minutes <= 1 ? 'in under a minute' : `in ${minutes} min`;
 }
+
+const SCHEDULED_LABEL = { shutdown: 'shutdown', restart: 'restart', sleep: 'sleep' } as const;
 
 export class AppTray {
   private readonly tray: Tray;
@@ -82,10 +86,20 @@ export class AppTray {
         enabled: ready,
         click: (item) => this.actions.setPaused(item.checked),
       },
-      ...(snapshot.scheduledShutdownAt !== null
+      ...(snapshot.features.includes('keep_awake')
         ? [
             {
-              label: `Cancel scheduled shutdown (${minutesLeft(snapshot.scheduledShutdownAt)})`,
+              label: 'Keep this PC awake',
+              type: 'checkbox' as const,
+              checked: snapshot.keepAwake,
+              click: (item: Electron.MenuItem) => this.actions.setKeepAwake(item.checked),
+            },
+          ]
+        : []),
+      ...(snapshot.scheduled !== null
+        ? [
+            {
+              label: `Cancel scheduled ${SCHEDULED_LABEL[snapshot.scheduled.action]} (${minutesLeft(snapshot.scheduled.at)})`,
               click: () => this.actions.cancelShutdown(),
             },
           ]

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { createDarwinDriver, parseDarwinBattery, parseDarwinVolume, VOLUME_APPLESCRIPT } from '../src/core/platform/darwin.ts';
+import {
+  createDarwinDriver,
+  MEDIA_JXA,
+  parseDarwinApps,
+  parseDarwinBattery,
+  parseDarwinVolume,
+  QUIT_APP_JXA,
+  VOLUME_APPLESCRIPT,
+} from '../src/core/platform/darwin.ts';
 import { liveExec, mockRunner } from './helpers.ts';
 
 function setup(stdout = '') {
@@ -65,5 +73,29 @@ describe('macOS command mapping', () => {
     expect(parseDarwinBattery("Now drawing from 'AC Power'")).toBeNull();
     const { driver } = setup(' -InternalBattery-0 (id=1)\t50%; charging; 1:00 remaining');
     expect(await driver.battery()).toEqual({ percent: 50, charging: true });
+  });
+});
+
+describe('macOS v2', () => {
+  it('passes media actions and app names as argv items to fixed JXA scripts', async () => {
+    const { driver, calls } = setup('');
+    await driver.mediaControl('next');
+    await driver.closeApp({ pid: 10, name: 'TextEdit"; do shell script "x' });
+    expect(calls[0]).toMatchObject({ file: '/usr/bin/osascript', args: ['-l', 'JavaScript', '-e', MEDIA_JXA, 'next'] });
+    expect(calls[1]).toMatchObject({ file: '/usr/bin/osascript', args: ['-l', 'JavaScript', '-e', QUIT_APP_JXA, 'TextEdit"; do shell script "x'] });
+  });
+
+  it('offers media and apps, but not now playing or brightness', async () => {
+    const { driver } = setup('');
+    expect(await driver.probeFeatures()).toEqual(['media', 'apps']);
+    expect(await driver.getBrightness()).toBeNull();
+    await expect(driver.setBrightness(50)).rejects.toThrow('not supported');
+  });
+
+  it('parses the app list', () => {
+    expect(parseDarwinApps('[{"pid":5,"name":"Safari"},{"pid":0,"name":"x"},{"name":"y"}]')).toEqual([
+      { pid: 5, name: 'Safari', title: '', icon: null },
+    ]);
+    expect(parseDarwinApps('oops')).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@
  * fake of the server's REST API, plus a controllable stand-in for the live socket.
  */
 import type {
+  ActivityDto,
   CommandDto,
   CommandResult,
   CommandStatus,
@@ -48,6 +49,10 @@ export function makeDevice(overrides: Partial<DeviceDto> = {}): DeviceDto {
     pairedAt: now,
     createdAt: now,
     stats: STATS,
+    features: [],
+    keepAwake: false,
+    scheduled: null,
+    nowPlaying: null,
     ...overrides,
   };
 }
@@ -97,6 +102,8 @@ export class FakeBackend {
   /** Devices paired to the signed-in user. */
   devices: DeviceDto[] = [];
   commands: CommandDto[] = [];
+  /** Activity timeline events (newest first), for every device. */
+  activity: Array<ActivityDto & { deviceId: string }> = [];
   /** Pairing codes shown by (not yet paired) PCs. */
   readonly pairingCodes = new Map<string, DeviceDto>();
   /** The user whose refresh cookie the browser holds (null: no cookie). */
@@ -200,6 +207,15 @@ export class FakeBackend {
       this.pairingCodes.delete(String(body.code));
       this.devices.push(device);
       return json(200, { device });
+    }
+
+    const activityMatch = /^\/api\/devices\/([^/]+)\/activity$/.exec(path);
+    if (method === 'GET' && activityMatch) {
+      const deviceId = decodeURIComponent(activityMatch[1] ?? '');
+      if (!this.devices.some((d) => d.id === deviceId)) return apiError(404, 'not_found', 'Device not found');
+      return json(200, {
+        events: this.activity.filter((e) => e.deviceId === deviceId).map(({ deviceId: _device, ...event }) => event),
+      });
     }
 
     const deviceMatch = /^\/api\/devices\/([^/]+)(\/commands)?$/.exec(path);

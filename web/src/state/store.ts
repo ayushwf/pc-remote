@@ -1,5 +1,5 @@
 /** Client-side state (devices, command history, live status), updated by REST and the socket. */
-import type { CommandDto, DeviceDto, ServerToClientMessage } from '@pc-remote/shared';
+import { type CommandDto, type DeviceDto, isFeature, type ServerToClientMessage } from '@pc-remote/shared';
 
 export interface StoreState {
   devices: Record<string, DeviceDto>;
@@ -97,7 +97,17 @@ export class Store {
           dryRun: message.dryRun,
           lastSeenAt: message.lastSeenAt,
           stats: message.stats ?? device.stats,
+          ...(message.features ? { features: message.features.filter(isFeature) } : {}),
+          ...(message.keepAwake !== undefined ? { keepAwake: message.keepAwake } : {}),
+          ...(message.scheduled !== undefined ? { scheduled: message.scheduled } : {}),
+          // Nothing plays on a PC that went offline.
+          ...(message.online ? {} : { nowPlaying: null }),
         });
+        return;
+      }
+      case 'device_media': {
+        const device = this.state.devices[message.deviceId];
+        if (device) this.upsertDevice({ ...device, nowPlaying: message.nowPlaying });
         return;
       }
       case 'device_updated':

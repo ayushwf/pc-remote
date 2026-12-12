@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -17,6 +18,9 @@ export interface ConfirmDialogProps {
 /**
  * Modal confirmation. Destructive actions (shutdown, restart, log off, unpair) always go
  * through this dialog; the safe choice (Cancel) has the initial focus.
+ *
+ * Rendered into <body>: the glass cards use backdrop-filter, which would otherwise become the
+ * containing block of the fixed-position backdrop and shrink it to the card.
  */
 export function ConfirmDialog({
   open,
@@ -45,7 +49,7 @@ export function ConfirmDialog({
   }, [open, onCancel]);
 
   if (!open) return null;
-  return (
+  return createPortal(
     <div
       className="dialog-backdrop"
       onClick={(event) => {
@@ -75,6 +79,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

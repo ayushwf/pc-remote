@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'" />
+    <title>Find my PC</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="find-body">
+    <main class="find" role="alertdialog" aria-labelledby="title" aria-describedby="detail">
+      <p class="eyebrow">PC Remote</p>
+      <div class="find-radar" id="radar" aria-hidden="true">
+        <span class="find-wave"></span>
+        <span class="find-wave"></span>
+        <span class="find-wave"></span>
+        <span class="find-core" id="core"></span>
+      </div>
+      <h1 id="title">Someone is looking for this PC</h1>
+      <p class="muted" id="detail">Find my PC was started from your phone.</p>
+      <p class="notice-badge" id="dry-run" hidden>Dry-run mode: the volume was not changed</p>
+      <button id="found" class="btn primary find-button" type="button">Found it</button>
+      <p class="small muted" id="left" aria-live="off"></p>
+    </main>
+    <script src="find.js"></script>
+  </body>
+</html>

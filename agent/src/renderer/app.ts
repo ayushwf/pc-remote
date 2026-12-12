@@ -518,6 +518,9 @@ function homeScreen(): Screen {
     void api.setAutoStart(checked).then(() => refreshSettings());
   });
   const autoStartNote = h('p', { class: 'small muted', attrs: { hidden: true } });
+  const keepAwake = toggle('Keep this PC awake', 'Stop it from going to sleep until you turn this off (also from your phone).', (checked) => {
+    void api.setKeepAwake(checked);
+  });
 
   // Appearance: dark (default) or light, saved on this PC and used by every PC Remote window.
   const themeButtons = (['dark', 'light'] as const).map((value) =>
@@ -562,7 +565,7 @@ function homeScreen(): Screen {
   });
   const version = h('span', { class: 'small muted' });
 
-  let scheduledAt: number | null = null;
+  let scheduled: AgentSnapshot['scheduled'] = null;
   const scheduledText = h('span');
   const scheduledBanner = h(
     'div',
@@ -570,13 +573,15 @@ function homeScreen(): Screen {
     scheduledText,
     h('button', {
       class: 'btn small light',
-      text: 'Cancel shutdown',
+      text: 'Cancel',
       attrs: { type: 'button' },
       on: { click: () => void api.cancelShutdown() },
     }),
   );
   const tick = () => {
-    if (scheduledAt !== null) scheduledText.textContent = `Shutdown scheduled: ${formatCountdown(scheduledAt - Date.now())} left`;
+    if (!scheduled) return;
+    const what = { shutdown: 'Shutdown', restart: 'Restart', sleep: 'Sleep' }[scheduled.action];
+    scheduledText.textContent = `${what} at ${formatTime(scheduled.at)} · in ${timeLeft(scheduled.at - Date.now())}`;
   };
   const timer = setInterval(tick, 1000);
 
@@ -587,7 +592,7 @@ function homeScreen(): Screen {
     banners.el,
     extraBanners,
     h('section', { class: 'card' }, nameRow, renameForm, accountLine, phoneLine, error.el),
-    h('section', { class: 'card settings' }, cardTitle(SlidersHorizontal, 'Settings'), pause.el, autoStart.el, autoStartNote, appearance),
+    h('section', { class: 'card settings' }, cardTitle(SlidersHorizontal, 'Settings'), pause.el, keepAwake.el, autoStart.el, autoStartNote, appearance),
     h('section', { class: 'card' }, cardTitle(Activity, 'Recent activity'), activity),
     h(
       'footer',
@@ -624,10 +629,12 @@ function homeScreen(): Screen {
         ? `To control this PC, open ${s.webUrl} on your phone and sign in with the same account.`
         : 'To control this PC, open the PC Remote web app on your phone and sign in with the same account.';
       if (document.activeElement !== pause.input) pause.input.checked = s.paused;
+      keepAwake.el.hidden = !s.features.includes('keep_awake');
+      if (document.activeElement !== keepAwake.input) keepAwake.input.checked = s.keepAwake;
 
       const items: HTMLElement[] = [];
-      scheduledAt = s.scheduledShutdownAt;
-      if (scheduledAt !== null) {
+      scheduled = s.scheduled;
+      if (scheduled) {
         tick();
         items.push(scheduledBanner);
       }
@@ -665,6 +672,13 @@ function loadingScreen(): Screen {
     el: h('main', { class: 'screen center-screen' }, h('span', { class: 'spinner' })),
     update: () => undefined,
   };
+}
+
+/** "4:59" under an hour, otherwise "3 h 12 min". */
+function timeLeft(ms: number): string {
+  if (ms < 3_600_000) return formatCountdown(ms);
+  const minutes = Math.ceil(ms / 60_000);
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
 // ----- routing ---------------------------------------------------------------------

@@ -18,6 +18,7 @@ import {
   AppWindow,
   Camera,
   CircleCheck,
+  Coffee,
   CircleExclamationPoint,
   CircleX,
   Clock,
@@ -69,6 +70,18 @@ import {
 } from '../lib/format.ts';
 import { haptics } from '../lib/haptics.ts';
 import { useNow, useServices, useStore } from '../state/app.tsx';
+import {
+  ActivityTimeline,
+  Brightness,
+  ClipboardForm,
+  FindPcTile,
+  isOldAgent,
+  KeepAwakeSwitch,
+  NowPlaying,
+  OpenApps,
+  ScheduledBanner,
+  ScheduleForm,
+} from './deviceFeatures.tsx';
 
 const NO_COMMANDS: CommandDto[] = [];
 const HISTORY_SIZE = 20;
@@ -184,7 +197,7 @@ function batteryText(stats: SystemStats | null): { value: string; sub?: string }
   return { value: formatPercent(stats.battery.percent), ...(sub ? { sub } : {}) };
 }
 
-function StatsGauges({ stats, online }: { stats: SystemStats | null; online: boolean }) {
+function StatsGauges({ stats, online, keepAwake }: { stats: SystemStats | null; online: boolean; keepAwake: boolean }) {
   const battery = batteryText(stats);
   return (
     <div className={online ? 'stats' : 'stats stale'} aria-label={online ? 'Live status' : 'Last known status'}>
@@ -209,12 +222,17 @@ function StatsGauges({ stats, online }: { stats: SystemStats | null; online: boo
         <span className="uptime-chip">
           <Clock size={14} aria-hidden="true" /> Up <span>{stats ? formatUptime(stats.uptimeSeconds) : '–'}</span>
         </span>
+        {keepAwake ? (
+          <span className="uptime-chip awake">
+            <Coffee size={14} aria-hidden="true" /> Kept awake
+          </span>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function DeviceHero({ device, now }: { device: DeviceDto; now: number }) {
+function DeviceHero({ device, now, disabled, send }: { device: DeviceDto; now: number; disabled: boolean; send: Send }) {
   const paused = device.online && device.paused;
   return (
     <section className="card device-hero span-all" aria-label="Status">
@@ -233,7 +251,8 @@ function DeviceHero({ device, now }: { device: DeviceDto; now: number }) {
           {device.online ? (device.paused ? 'Paused' : 'Online') : `Seen ${relativeTime(device.lastSeenAt, now)}`}
         </StatusPill>
       </div>
-      <StatsGauges stats={device.stats} online={device.online} />
+      <StatsGauges stats={device.stats} online={device.online} keepAwake={device.online && device.keepAwake} />
+      <ScheduledBanner device={device} disabled={disabled} send={send} />
       {!device.online ? (
         <p className="notice warn">
           <TriangleExclamationPoint size={16} aria-hidden="true" />
@@ -255,6 +274,15 @@ function DeviceHero({ device, now }: { device: DeviceDto; now: number }) {
           <span>Dry-run mode: this PC logs what it would do instead of doing it (development build).</span>
         </p>
       ) : null}
+      {device.online && isOldAgent(device) ? (
+        <p className="notice info">
+          <Info size={16} aria-hidden="true" />
+          <span>
+            This PC runs an older PC Remote. Install the new version on the PC to get media controls, open apps, Find my
+            PC, scheduling and the activity timeline.
+          </span>
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -263,7 +291,7 @@ function delayLabel(seconds: ShutdownDelaySeconds): string {
   return seconds === 0 ? 'Now' : `In ${seconds / 60} min`;
 }
 
-function PowerSection({ disabled, send }: { disabled: boolean; send: Send }) {
+function PowerSection({ device, disabled, send }: { device: DeviceDto; disabled: boolean; send: Send }) {
   const [delay, setDelay] = useState<ShutdownDelaySeconds>(0);
   const groupName = useId();
   return (
@@ -326,10 +354,11 @@ function PowerSection({ disabled, send }: { disabled: boolean; send: Send }) {
           </span>
           <span className="tile-text">
             <span className="tile-label">Cancel shutdown</span>
-            <span className="tile-sub">Stops a scheduled one</span>
+            <span className="tile-sub">Or a scheduled action</span>
           </span>
         </button>
       </div>
+      <ScheduleForm device={device} disabled={disabled} send={send} />
       <p className="hint">
         Shut down, restart and log off show a 10-second warning with a Cancel button on the PC first.
       </p>
@@ -614,7 +643,7 @@ function UrlForm({ disabled, send }: { disabled: boolean; send: Send }) {
   );
 }
 
-function MediaSection({ disabled, send, commands }: { disabled: boolean; send: Send; commands: CommandDto[] }) {
+function MediaSection({ device, disabled, send, commands }: { device: DeviceDto; disabled: boolean; send: Send; commands: CommandDto[] }) {
   const sliderId = useId();
   const lastVolume = useMemo(() => lastVolumeOf(commands), [commands]);
   const [level, setLevel] = useState(50);
@@ -630,6 +659,7 @@ function MediaSection({ disabled, send, commands }: { disabled: boolean; send: S
         ) : null
       }
     >
+      <NowPlaying device={device} disabled={disabled} send={send} />
       <div className="tile-grid">
         <Tile
           icon={<Volume1 size={24} aria-hidden="true" />}
@@ -813,17 +843,19 @@ function DeviceControl({ device }: { device: DeviceDto }) {
         }
       />
       <main className="page device-page with-toast">
-        <DeviceHero device={device} now={now} />
-        <PowerSection disabled={disabled} send={send} />
+        <DeviceHero device={device} now={now} disabled={disabled} send={send} />
+        <PowerSection device={device} disabled={disabled} send={send} />
 
-        <MediaSection disabled={disabled} send={send} commands={commands} />
+        <MediaSection device={device} disabled={disabled} send={send} commands={commands} />
 
         <Section icon={<AppWindow size={18} />} title="Apps">
+          <OpenApps device={device} disabled={disabled} send={send} commands={commands} />
           <UrlForm disabled={disabled} send={send} />
         </Section>
 
         <Section icon={<Wrench size={18} />} title="Tools">
-          <div className="tile-grid two">
+          <div className="tile-grid">
+            <FindPcTile device={device} disabled={disabled} send={send} />
             <Tile
               icon={<Camera size={24} aria-hidden="true" />}
               label="Screenshot"
@@ -832,17 +864,22 @@ function DeviceControl({ device }: { device: DeviceDto }) {
             />
             <Tile
               icon={<RefreshCw size={24} aria-hidden="true" />}
-              label="System status"
+              label="Status"
+              ariaLabel="System status"
               disabled={disabled}
               onClick={() => void send({ type: 'system_status', params: {} })}
             />
           </div>
           {shot ? <ScreenshotView key={shot.id} command={shot} /> : null}
+          <KeepAwakeSwitch device={device} disabled={disabled} send={send} />
+          <Brightness device={device} disabled={disabled} send={send} commands={commands} />
+          <ClipboardForm device={device} disabled={disabled} send={send} />
           <MessageForm disabled={disabled} send={send} />
           {latestStatus ? <SystemDetails status={latestStatus.status} at={latestStatus.at} /> : null}
         </Section>
 
         <Section icon={<ShieldCheck size={18} />} title="Security">
+          <ActivityTimeline device={device} />
           <History commands={commands} error={historyError} onView={setShotId} />
         </Section>
       </main>

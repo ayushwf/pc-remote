@@ -7,6 +7,8 @@ import {
   type AgentToServerMessage,
   agentToServerMessageSchema,
   parseMessage,
+  PROTOCOL_VERSION,
+  type ScheduledState,
   WS_AUTH_TIMEOUT_MS,
   WS_CLOSE,
 } from '@pc-remote/shared';
@@ -36,6 +38,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
       return;
     }
     clearTimeout(authTimer);
+    const protocol = Math.min(message.protocol ?? 1, PROTOCOL_VERSION);
     conn = {
       deviceId: device.id,
       userId: device.userId,
@@ -45,6 +48,11 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
       paused: message.paused ?? false,
       dryRun: message.dryRun ?? false,
       stats: parseStoredStats(device.lastStats),
+      protocol,
+      features: protocol >= 2 ? (message.features ?? []) : [],
+      keepAwake: message.keepAwake ?? false,
+      scheduled: message.scheduled ?? null,
+      nowPlaying: null,
     };
     const previous = hub.addAgent(conn);
     if (previous && previous.socket !== socket) {
@@ -57,10 +65,18 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         name: device.name,
         paired: device.pairedAt !== null,
         heartbeatIntervalMs: config.heartbeatIntervalMs,
+        protocol: PROTOCOL_VERSION,
       }),
     );
-    log.info({ deviceId: device.id }, 'agent connected');
+    log.info({ deviceId: device.id, protocol }, 'agent connected');
     await services.devices.markSeen(device.id, { force: true, agentVersion: message.agentVersion });
+    if (protocol >= 2) {
+      await services.devices.saveAgentState(device.id, {
+        features: conn.features,
+        keepAwake: conn.keepAwake,
+        scheduled: conn.scheduled,
+      });
+    }
     await services.devices.publishStatus(device.id, device.userId);
     await services.commands.deliverPending(device.id);
   }
@@ -79,17 +95,53 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         // Already authenticated; a second auth frame is a protocol violation.
         socket.close(WS_CLOSE.protocolError, 'Already authenticated');
         return;
-      case 'heartbeat':
+      case 'heartbeat': {
         conn.stats = message.stats;
         conn.paused = message.paused;
         conn.dryRun = message.dryRun;
+        const changed = applyStateChanges(conn, message);
         await services.devices.markSeen(conn.deviceId, { stats: message.stats });
+        if (changed) await services.devices.saveAgentState(conn.deviceId, changed);
         await services.devices.publishStatus(conn.deviceId, conn.userId);
         return;
+      }
       case 'command_result':
         await services.commands.handleResult(conn.deviceId, message);
         return;
+      case 'media':
+        if (conn.protocol < 2) return;
+        conn.nowPlaying = message.nowPlaying;
+        services.devices.publishMedia(conn.deviceId, conn.userId, message.nowPlaying);
+        return;
+      case 'activity': {
+        if (conn.protocol < 2) return;
+        const ids = await services.activity.record(conn.deviceId, conn.userId, message.events);
+        await hub.sendToAgent(conn.deviceId, { type: 'activity_ack', ids });
+        return;
+      }
     }
+  }
+
+  /** Applies v2 state from a heartbeat; returns what changed (to store), or null. */
+  function applyStateChanges(
+    current: NonNullable<typeof conn>,
+    message: Extract<AgentToServerMessage, { type: 'heartbeat' }>,
+  ): { features?: typeof current.features; keepAwake?: boolean; scheduled?: ScheduledState | null } | null {
+    if (current.protocol < 2) return null;
+    const changed: { features?: typeof current.features; keepAwake?: boolean; scheduled?: ScheduledState | null } = {};
+    if (message.features && message.features.join(',') !== current.features.join(',')) {
+      current.features = message.features;
+      changed.features = message.features;
+    }
+    if (message.keepAwake !== undefined && message.keepAwake !== current.keepAwake) {
+      current.keepAwake = message.keepAwake;
+      changed.keepAwake = message.keepAwake;
+    }
+    if (message.scheduled !== undefined && JSON.stringify(message.scheduled) !== JSON.stringify(current.scheduled)) {
+      current.scheduled = message.scheduled;
+      changed.scheduled = message.scheduled;
+    }
+    return Object.keys(changed).length > 0 ? changed : null;
   }
 
   socket.on('message', (data, isBinary) => {
@@ -100,7 +152,10 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
     const text = rawDataToText(data);
     const message = parseMessage(agentToServerMessageSchema, text);
     if (!message) {
-      socket.close(WS_CLOSE.protocolError, 'Invalid message');
+      // Before authentication anything unexpected ends the connection. Afterwards an unknown
+      // message (e.g. from a newer PC version) is ignored, so newer PCs keep working.
+      if (!conn) socket.close(WS_CLOSE.protocolError, 'Invalid message');
+      else log.debug({ deviceId: conn.deviceId }, 'ignored an unrecognised agent message');
       return;
     }
     queue = queue
@@ -118,6 +173,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
     const current = conn;
     if (current && hub.removeAgent(current)) {
       log.info({ deviceId: current.deviceId }, 'agent disconnected');
+      if (current.nowPlaying) services.devices.publishMedia(current.deviceId, current.userId, null);
       void services.devices
         .markSeen(current.deviceId, { force: true })
         .then(() => services.devices.publishStatus(current.deviceId, current.userId))

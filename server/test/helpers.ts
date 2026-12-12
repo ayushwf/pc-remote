@@ -253,13 +253,14 @@ export class TestAgent extends TestSocket<ServerToAgentMessage> {
   }
 
   /** Opens /ws/agent and sends the auth frame (does not wait for auth_ok). */
-  static async open(wsBase: string, token: string, state: { paused?: boolean; dryRun?: boolean } = {}): Promise<TestAgent> {
+  /** `state` goes into the auth frame: paused/dryRun, and for a v2 PC protocol/features/keepAwake/scheduled. */
+  static async open(wsBase: string, token: string, state: Record<string, unknown> = {}): Promise<TestAgent> {
     const agent = new TestAgent(await openSocket(`${wsBase}/ws/agent`));
     agent.send({ type: 'auth', token, agentVersion: '1.0.0-test', ...state });
     return agent;
   }
 
-  static async connect(wsBase: string, token: string, state: { paused?: boolean; dryRun?: boolean } = {}): Promise<TestAgent> {
+  static async connect(wsBase: string, token: string, state: Record<string, unknown> = {}): Promise<TestAgent> {
     const agent = await TestAgent.open(wsBase, token, state);
     await agent.next('auth_ok');
     return agent;

@@ -21,6 +21,7 @@ export const tokenExpired = () => new HttpError(401, 'token_expired', 'Access to
 export const notFound = (message = 'Not found') => new HttpError(404, 'not_found', message);
 export const conflict = (message: string) => new HttpError(409, 'conflict', message);
 export const invalidCode = () => new HttpError(400, 'invalid_code', 'Invalid or expired pairing code');
+export const notSupported = (message: string) => new HttpError(409, 'not_supported', message);
 
 /** Parses `input` with a zod schema or throws a 400 validation error. */
 export function parseOrThrow<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {

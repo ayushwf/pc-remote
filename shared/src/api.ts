@@ -7,6 +7,7 @@ import {
   systemStatsSchema,
 } from './commands.ts';
 import { PASSWORD_MAX_LENGTH } from './constants.ts';
+import { activityTypeSchema, featureListSchema, nowPlayingSchema, scheduleActionSchema } from './features.ts';
 import {
   deviceNameSchema,
   emailSchema,
@@ -61,6 +62,14 @@ export const deviceDtoSchema = z.object({
   pairedAt: z.string().nullable(),
   createdAt: z.string(),
   stats: systemStatsSchema.nullable(),
+  // v2 (defaults keep older payloads valid). A PC running v1 reports no features.
+  // Lenient: names this version does not know are dropped (a newer server may add features).
+  features: featureListSchema.default([]),
+  keepAwake: z.boolean().default(false),
+  /** A shutdown/restart/sleep scheduled on the PC (kept on the PC, last known state). */
+  scheduled: z.object({ action: scheduleActionSchema, at: z.string() }).nullable().default(null),
+  /** What is playing on the PC right now (only while it is online). */
+  nowPlaying: nowPlayingSchema.nullable().default(null),
 });
 export type DeviceDto = z.infer<typeof deviceDtoSchema>;
 
@@ -95,6 +104,30 @@ export type CommandResponse = z.infer<typeof commandResponseSchema>;
 
 export const commandListResponseSchema = z.object({ commands: z.array(commandDtoSchema) });
 export type CommandListResponse = z.infer<typeof commandListResponseSchema>;
+
+// ----- Activity timeline ---------------------------------------------------------
+
+export const activityDtoSchema = z.object({
+  id: z.string(),
+  type: activityTypeSchema,
+  /** ISO time the event happened on the PC. */
+  at: z.string(),
+});
+export type ActivityDto = z.infer<typeof activityDtoSchema>;
+
+/** Lenient: events of a type this version does not know (from a newer server) are skipped. */
+export const activityListResponseSchema = z.object({
+  events: z
+    .array(z.unknown())
+    .max(1000)
+    .transform((items) =>
+      items.flatMap((item) => {
+        const parsed = activityDtoSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+});
+export type ActivityListResponse = z.infer<typeof activityListResponseSchema>;
 
 // ----- Pairing ------------------------------------------------------------
 
@@ -160,6 +193,7 @@ export const API_ERROR_CODES = [
   'invalid_code',
   'rate_limited',
   'payload_too_large',
+  'not_supported',
   'internal_error',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];

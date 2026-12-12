@@ -71,10 +71,52 @@ export function commandLabel(command: CommandDto): string {
       return delay > 0 ? `${base} in ${Math.round(delay / 60)} min` : base;
     }
     case 'volume_set':
+    case 'brightness_set':
       return typeof params.level === 'number' ? `${base} to ${params.level}%` : base;
+    case 'close_app':
+      return typeof params.name === 'string' ? `Close ${params.name}` : base;
+    case 'keep_awake':
+      return params.enabled === true ? 'Keep awake: on' : params.enabled === false ? 'Keep awake: off' : base;
+    case 'clipboard_set': {
+      // The text itself is removed from the history once the PC has it; only its length is kept.
+      const length = typeof params.text === 'string' ? params.text.length : typeof params.length === 'number' ? params.length : null;
+      return length === null ? base : `${base} (${length} character${length === 1 ? '' : 's'})`;
+    }
+    case 'schedule_action': {
+      const action = typeof params.action === 'string' ? SCHEDULE_VERB[params.action] : undefined;
+      const at = typeof params.at === 'string' ? Date.parse(params.at) : Number.NaN;
+      return action && Number.isFinite(at) ? `${action} at ${formatClock(at)}` : base;
+    }
     default:
       return base;
   }
+}
+
+const SCHEDULE_VERB: Record<string, string> = { shutdown: 'Shut down', restart: 'Restart', sleep: 'Sleep' };
+
+/** "14:05", or "Tue 14:05" when it is not today. */
+export function formatClock(epochMs: number, now = Date.now()): string {
+  const date = new Date(epochMs);
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(now).toDateString() === date.toDateString() ? time : `${date.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+}
+
+/** "in 2 h 5 min", "in 4 min", "in under a minute". */
+export function timeUntil(epochMs: number, now = Date.now()): string {
+  const minutes = Math.ceil((epochMs - now) / 60_000);
+  if (minutes <= 1) return 'in under a minute';
+  if (minutes < 60) return `in ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `in ${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+  return `in ${Math.round(hours / 24)} days`;
+}
+
+/** "Today", "Yesterday" or e.g. "Mon, 8 Dec". */
+export function dayLabel(epochMs: number, now = Date.now()): string {
+  const day = new Date(epochMs).toDateString();
+  if (day === new Date(now).toDateString()) return 'Today';
+  if (day === new Date(now - 86_400_000).toDateString()) return 'Yesterday';
+  return new Date(epochMs).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
 /** One-line outcome of a command for the history list. */
@@ -88,6 +130,8 @@ export function commandOutcome(command: CommandDto): string {
       return `Screenshot ${result.width}×${result.height}`;
     case 'status':
       return 'Status received';
+    case 'apps':
+      return `${result.apps.length} open app${result.apps.length === 1 ? '' : 's'}`;
     default:
       return result.message;
   }

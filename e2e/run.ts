@@ -28,6 +28,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  activityListResponseSchema,
   apiErrorSchema,
   authResponseSchema,
   COMMAND_TYPES,
@@ -37,6 +38,7 @@ import {
   type CommandType,
   deviceListResponseSchema,
   deviceResponseSchema,
+  FEATURES,
   isFinalStatus,
   parseMessage,
   type Platform,
@@ -388,6 +390,25 @@ class RecordingUi implements AgentUi {
   notify(title: string, body: string): void {
     this.notifications.push(`${title}: ${body}`);
   }
+
+  // v2
+  readonly finds: number[] = [];
+  readonly clipboardWrites: string[] = [];
+  readonly keepAwakeCalls: boolean[] = [];
+
+  findPc(seconds: number): Promise<'found' | 'timeout'> {
+    this.finds.push(seconds);
+    return Promise.resolve('found');
+  }
+
+  writeClipboard(text: string): Promise<void> {
+    this.clipboardWrites.push(text);
+    return Promise.resolve();
+  }
+
+  setKeepAwake(enabled: boolean): void {
+    this.keepAwakeCalls.push(enabled);
+  }
 }
 
 interface SimulatedPc {
@@ -598,6 +619,7 @@ async function run(): Promise<void> {
 
     section('Every command type, phone -> server -> PC -> phone (dry run)');
     const sentTypes = new Set<CommandType>();
+    let sentCount = 0;
     let screenshotCommandId = '';
     const runCommand = async (
       name: string,
@@ -611,6 +633,7 @@ async function run(): Promise<void> {
         const command = sent.data?.command;
         assert(command, 'no command in the response');
         sentTypes.add(type);
+        sentCount += 1;
         const final = await aliceLive.final(command.id);
         return verify(final);
       });
@@ -650,12 +673,12 @@ async function run(): Promise<void> {
     await runCommand('shut down in 1 minute (scheduled)', 'shutdown', { delaySeconds: 60 }, (c) => {
       assertEqual(c.status, 'succeeded', 'status');
       assertEqual(c.result?.kind, 'scheduled', 'result kind');
-      assert(agent.snapshot().scheduledShutdownAt !== null, 'the agent has no scheduled shutdown');
+      assertEqual(agent.snapshot().scheduled?.action, 'shutdown', 'scheduled action on the agent');
       return resultMessage(c);
     });
     await runCommand('cancel the scheduled shutdown', 'cancel_shutdown', {}, (c) => {
       assertEqual(resultMessage(c), 'Cancelled the pending shutdown.', 'message');
-      assertEqual(agent.snapshot().scheduledShutdownAt, null, 'scheduled shutdown after cancel');
+      assertEqual(agent.snapshot().scheduled, null, 'scheduled action after cancel');
       return resultMessage(c);
     });
     await runCommand('cancel when nothing is scheduled', 'cancel_shutdown', {}, (c) => {
@@ -715,7 +738,95 @@ async function run(): Promise<void> {
       assert(status.memoryTotalBytes > 0 && status.cpuCores > 0, 'no memory/CPU info');
       return `${status.osName}, ${status.cpuCores} cores, ${status.disks.length} disk(s), uptime ${Math.round(status.uptimeSeconds / 60)} min`;
     });
-    await check('all 14 command types were exercised', () => {
+    // ----- v2 commands -----
+    const media = (c: CommandDto) => (c.result?.kind === 'media' ? c.result.nowPlaying : null);
+    await runCommand('play/pause (simulated media session)', 'media_play_pause', {}, (c) => {
+      assertEqual(c.status, 'succeeded', 'status');
+      assertEqual(media(c)?.status, 'paused', 'playback status after play/pause');
+      return resultMessage(c);
+    });
+    await runCommand('next track', 'media_next', {}, (c) => {
+      assertEqual(media(c)?.title, 'Next Simulated Track', 'title');
+      return resultMessage(c);
+    });
+    await runCommand('previous track', 'media_previous', {}, (c) => {
+      assertEqual(media(c)?.title, 'Previous Simulated Track', 'title');
+      return resultMessage(c);
+    });
+    await runCommand('list the open apps', 'list_apps', {}, (c) => {
+      assert(c.result?.kind === 'apps', 'not an apps result');
+      assertEqual(c.result.apps.map((app) => app.name), ['notepad', 'chrome', 'Spotify'], 'apps');
+      return `${c.result.apps.length} apps (simulated list)`;
+    });
+    await runCommand('close an app from the list (asks it to close, like clicking X)', 'close_app', { pid: 4242, name: 'notepad' }, (c) => {
+      assertEqual(c.status, 'succeeded', 'status');
+      assertEqual(resultMessage(c), 'Dry run: would ask Notepad to close. Nothing was executed.', 'message');
+      return resultMessage(c);
+    });
+    await runCommand('refuse to close an app that is not in the list', 'close_app', { pid: 4242, name: 'notepad' }, (c) => {
+      assertEqual([c.status, c.error], ['failed', 'That app is no longer open on the PC.'], 'status/error');
+      return c.error ?? undefined;
+    });
+    await runCommand('never close a protected system process', 'close_app', { pid: 1234, name: 'explorer' }, (c) => {
+      assertEqual(c.status, 'failed', 'status');
+      assert((c.error ?? '').includes('cannot be closed remotely'), c.error ?? 'no error');
+      return c.error ?? undefined;
+    });
+    await runCommand('find my PC (alert with a "Found it" button)', 'find_pc', {}, (c) => {
+      assertEqual(resultMessage(c), 'Someone pressed "Found it" on the PC.', 'message');
+      assertEqual(pc.ui.finds, [10], 'alerts shown');
+      return resultMessage(c);
+    });
+    const brightness = (c: CommandDto) => (c.result?.kind === 'brightness' ? c.result.level : undefined);
+    await runCommand('set brightness to 50%', 'brightness_set', { level: 50 }, (c) => {
+      assertEqual(brightness(c), 50, 'level');
+      return resultMessage(c);
+    });
+    await runCommand('brightness up', 'brightness_up', { step: 20 }, (c) => {
+      assertEqual(brightness(c), 70, 'level');
+      return resultMessage(c);
+    });
+    await runCommand('brightness down', 'brightness_down', { step: 30 }, (c) => {
+      assertEqual(brightness(c), 40, 'level');
+      return resultMessage(c);
+    });
+    await runCommand('keep the PC awake', 'keep_awake', { enabled: true }, async (c) => {
+      assert(c.result?.kind === 'keep_awake' && c.result.enabled, 'not enabled');
+      await aliceLive.next((m) => m.type === 'device_status' && m.deviceId === deviceId && m.keepAwake === true, 5000, 'keepAwake on the phone');
+      assertEqual(pc.ui.keepAwakeCalls, [], 'real keep-awake calls in dry run');
+      return 'the phone sees "Kept awake"';
+    });
+    await runCommand('let the PC sleep again', 'keep_awake', { enabled: false }, async (c) => {
+      assert(c.result?.kind === 'keep_awake' && !c.result.enabled, 'still enabled');
+      await aliceLive.next((m) => m.type === 'device_status' && m.deviceId === deviceId && m.keepAwake === false, 5000, 'keepAwake off');
+      return resultMessage(c);
+    });
+    await runCommand('send text to the clipboard (the server forgets it afterwards)', 'clipboard_set', { text: 'Wi-Fi: secret-e2e' }, (c) => {
+      assertEqual(c.status, 'succeeded', 'status');
+      assertEqual(c.params, { length: 17 }, 'stored parameters');
+      assertEqual(pc.ui.clipboardWrites, [], 'real clipboard writes in dry run');
+      return resultMessage(c);
+    });
+    const restartAt = new Date(Date.now() + 2 * 3_600_000);
+    restartAt.setSeconds(0, 0);
+    await runCommand('schedule a restart in two hours (kept on the PC)', 'schedule_action', { action: 'restart', at: restartAt.toISOString() }, async (c) => {
+      assert(c.result?.kind === 'scheduled', 'not a scheduled result');
+      assertEqual(c.result.executeAt, restartAt.getTime(), 'executeAt');
+      assertEqual(agent.snapshot().scheduled, { action: 'restart', at: restartAt.getTime() }, 'agent schedule');
+      await aliceLive.next(
+        (m) => m.type === 'device_status' && m.deviceId === deviceId && m.scheduled?.action === 'restart',
+        5000,
+        'the schedule on the phone',
+      );
+      return resultMessage(c);
+    });
+    await runCommand('cancel the scheduled restart from the phone', 'cancel_shutdown', {}, async (c) => {
+      assertEqual(resultMessage(c), 'Cancelled the pending restart.', 'message');
+      await aliceLive.next((m) => m.type === 'device_status' && m.deviceId === deviceId && m.scheduled === null, 5000, 'schedule cleared');
+      return resultMessage(c);
+    });
+
+    await check(`all ${COMMAND_TYPES.length} command types were exercised`, () => {
       const missing = COMMAND_TYPES.filter((type) => !sentTypes.has(type));
       assertEqual(missing, [], 'command types not covered');
       return `${sentTypes.size}/${COMMAND_TYPES.length}`;
@@ -723,11 +834,42 @@ async function run(): Promise<void> {
     await check('the phone history lists every command with its final status', async () => {
       const history = await alice.call('GET', `/api/devices/${deviceId}/commands?limit=50`, undefined, commandListResponseSchema);
       const commands = history.data?.commands ?? [];
-      assertEqual(commands.length, 18, 'commands in the history');
+      assertEqual(commands.length, sentCount, 'commands in the history');
       const open = commands.filter((c) => !isFinalStatus(c.status));
       assertEqual(open.length, 0, 'commands without a final status');
       const failed = commands.filter((c) => c.status === 'failed').length;
-      return `${commands.length} commands: ${commands.length - failed} succeeded, ${failed} failed (the cancelled restart)`;
+      assertEqual(failed, 3, 'failed commands (cancelled restart, closed app, protected process)');
+      assert(!JSON.stringify(commands).includes('secret-e2e'), 'the clipboard text is still in the history');
+      return `${commands.length} commands: ${commands.length - failed} succeeded, ${failed} refused as expected`;
+    });
+
+    section('v2: features, live "now playing" and the activity timeline');
+    await check('the PC reports its features; the phone sees them', async () => {
+      const list = await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema);
+      const features = list.data?.devices[0]?.features ?? [];
+      const expected = FEATURES.filter((f) => f !== 'passcode' && f !== 'browser_tabs');
+      assertEqual([...features].sort(), [...expected].sort(), 'features');
+      return features.join(', ');
+    });
+    await check('"now playing" reaches the phone live and in the device list', async () => {
+      const list = await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema);
+      const track = list.data?.devices[0]?.nowPlaying;
+      assert(track, 'no nowPlaying on the device');
+      assert(aliceLive.all.some((m) => m.type === 'device_media' && m.deviceId === deviceId), 'no device_media event');
+      return `${track.title} (${track.status})`;
+    });
+    await check('lock/unlock events recorded on the PC appear in the timeline', async () => {
+      agent.recordActivity('lock', Date.now() - 1000);
+      agent.recordActivity('unlock');
+      let types: string[] = [];
+      for (let i = 0; i < 25 && !types.includes('unlock'); i += 1) {
+        await delay(100);
+        const timeline = await alice.call('GET', `/api/devices/${deviceId}/activity`, undefined, activityListResponseSchema);
+        types = (timeline.data?.events ?? []).map((e) => e.type);
+      }
+      assertEqual(types.slice(0, 2), ['unlock', 'lock'], 'newest events first');
+      assertEqual(agent.snapshot().connection, 'online', 'agent connection');
+      return types.join(', ');
     });
 
     section('Validation: only whitelisted commands with valid parameters');
@@ -740,6 +882,12 @@ async function run(): Promise<void> {
       ['a shutdown delay that is not offered', 'shutdown', { delaySeconds: 12345 }],
       ['unexpected extra parameters', 'show_message', { text: 'hi', command: 'format c:' }],
       ['control characters in a message', 'show_message', { text: 'bad\u0007bell' }],
+      ['closing a process by a made-up id', 'close_app', { pid: -1, name: 'lsass' }],
+      ['brightness above 100%', 'brightness_set', { level: 101 }],
+      ['clipboard text over 10,000 characters', 'clipboard_set', { text: 'x'.repeat(10_001) }],
+      ['a scheduled shutdown in the past', 'schedule_action', { action: 'shutdown', at: new Date(Date.now() - 60_000).toISOString() }],
+      ['a scheduled action more than 7 days ahead', 'schedule_action', { action: 'restart', at: new Date(Date.now() + 8 * 86_400_000).toISOString() }],
+      ['an action that cannot be scheduled', 'schedule_action', { action: 'format_disk', at: new Date(Date.now() + 3_600_000).toISOString() }],
     ];
     for (const [name, type, params] of rejected) {
       await check(`rejects ${name}`, async () => {
@@ -763,6 +911,8 @@ async function run(): Promise<void> {
       ['read the command history', 'GET', `/api/devices/${deviceId}/commands`],
       ['read a command', 'GET', `/api/commands/${screenshotCommandId}`],
       ['download the screenshot', 'GET', `/api/commands/${screenshotCommandId}/screenshot`],
+      ["read the PC's activity timeline", 'GET', `/api/devices/${deviceId}/activity`],
+      ['close an app on the PC', 'POST', `/api/devices/${deviceId}/commands`, { type: 'close_app', params: { pid: 4242, name: 'notepad' } }],
       ['unpair the PC', 'DELETE', `/api/devices/${deviceId}`],
     ];
     for (const [name, method, pathname, body] of isolationCases) {

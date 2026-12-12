@@ -1129,3 +1129,100 @@ footer {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ----- Find my PC window ------------------------------------------------------------------------- */
+
+.find-body {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  overflow: hidden;
+}
+
+.find-body::before {
+  background:
+    radial-gradient(26rem 18rem at 50% 30%, var(--glow-1), transparent 65%),
+    radial-gradient(20rem 16rem at 100% 100%, var(--glow-2), transparent 60%);
+}
+
+.find {
+  width: 100%;
+  padding: 18px 26px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  animation: rise-in 0.4s var(--ease-out) backwards;
+}
+
+.find h1 {
+  font-size: 21px;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+}
+
+.find-radar {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  display: grid;
+  place-items: center;
+  margin: 4px 0 6px;
+}
+
+.find-core {
+  position: relative;
+  z-index: 1;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--gradient);
+  box-shadow: 0 10px 34px -8px color-mix(in srgb, var(--accent) 70%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.find-wave {
+  position: absolute;
+  inset: 32px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  opacity: 0;
+  animation: find-wave 1.8s var(--ease-out) infinite;
+}
+
+.find-wave:nth-child(2) {
+  animation-delay: 0.6s;
+}
+
+.find-wave:nth-child(3) {
+  animation-delay: 1.2s;
+}
+
+@keyframes find-wave {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+.find-button {
+  min-width: 220px;
+  min-height: 52px;
+  margin-top: 6px;
+  font-size: 17px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .find-wave {
+    animation: none;
+    opacity: 0.35;
+  }
+}

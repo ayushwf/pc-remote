@@ -3,6 +3,8 @@
  * HttpOnly cookie the page cannot read (so XSS cannot steal a long-lived credential).
  */
 import {
+  type ActivityDto,
+  activityListResponseSchema,
   apiErrorSchema,
   type AuthResponse,
   authResponseSchema,
@@ -273,6 +275,15 @@ export class ApiClient {
   }
 
   /** Screenshot bytes (authenticated, so it cannot be an <img src> URL). */
+  /** The PC's security timeline (newest first). */
+  async getActivity(deviceId: string, limit = 100): Promise<ActivityDto[]> {
+    return (
+      await this.request(`/api/devices/${encodeURIComponent(deviceId)}/activity?limit=${limit}`, {
+        schema: activityListResponseSchema,
+      })
+    ).events;
+  }
+
   async getScreenshot(commandId: string): Promise<Blob> {
     const fetchOnce = async () => {
       const token = await this.getAccessToken();

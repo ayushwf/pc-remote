@@ -2,7 +2,8 @@
  * Process execution. Everything goes through execFile with an argument array and
  * `shell: false`, so no value can ever be interpreted by a shell.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import type { Exec } from './platform/driver.ts';
 import type { Invocation, Logger, ProcessRunner, RunResult } from './types.ts';
 
@@ -35,8 +36,37 @@ export function createProcessRunner(baseEnv: NodeJS.ProcessEnv = process.env): P
         );
       });
     },
+    spawnLines(file, args, options, onLine, onExit) {
+      const child = spawn(file, [...args], {
+        env: options.env ? { ...baseEnv, ...options.env } : baseEnv,
+        windowsHide: true,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const lines = createInterface({ input: child.stdout });
+      lines.on('line', (line) => {
+        if (line.length <= MAX_LINE_LENGTH) onLine(line);
+      });
+      let exited = false;
+      const finish = (code: number | null) => {
+        if (exited) return;
+        exited = true;
+        lines.close();
+        onExit(code);
+      };
+      child.on('exit', (code) => finish(code));
+      child.on('error', () => finish(null));
+      return {
+        stop: () => {
+          if (!exited) child.kill();
+        },
+      };
+    },
   };
 }
+
+/** Longest line accepted from a helper (album art is sent inline, ~64 KB at most). */
+const MAX_LINE_LENGTH = 200_000;
 
 /** Human-readable form of an invocation for logs (long encoded arguments are shortened). */
 export function describeInvocation(invocation: Invocation): string {

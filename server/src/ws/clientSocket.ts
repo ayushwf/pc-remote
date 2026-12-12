@@ -63,7 +63,11 @@ export function handleClientSocket(socket: WebSocket, ctx: AppContext, log: Fast
         dryRun: device.dryRun,
         lastSeenAt: device.lastSeenAt,
         stats: device.stats,
+        features: device.features,
+        keepAwake: device.keepAwake,
+        scheduled: device.scheduled,
       });
+      if (device.nowPlaying) send(socket, { type: 'device_media', deviceId: device.id, nowPlaying: device.nowPlaying });
     }
   }
 

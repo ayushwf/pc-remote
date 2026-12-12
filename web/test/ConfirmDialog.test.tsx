@@ -43,14 +43,22 @@ describe('ConfirmDialog', () => {
   });
 
   it('cancels with the Cancel button, Escape, or a tap outside', async () => {
-    const { user, onConfirm, onCancel, container } = setup();
+    const { user, onConfirm, onCancel } = setup();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     await user.keyboard('{Escape}');
-    const backdrop = container.querySelector('.dialog-backdrop');
+    // The dialog is rendered into <body> (a portal), outside the render container.
+    const backdrop = document.body.querySelector('.dialog-backdrop');
     if (!backdrop) throw new Error('no backdrop');
     await user.click(backdrop);
     expect(onCancel).toHaveBeenCalledTimes(3);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('renders into <body>, so a card with backdrop-filter cannot trap the backdrop', () => {
+    const { container } = setup();
+    const backdrop = document.body.querySelector('.dialog-backdrop');
+    expect(backdrop?.parentElement).toBe(document.body);
+    expect(container.contains(backdrop)).toBe(false);
   });
 
   it('does not cancel when the dialog itself is tapped', async () => {

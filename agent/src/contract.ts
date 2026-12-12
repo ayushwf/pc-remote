@@ -32,7 +32,11 @@ export interface AgentSnapshot {
   paused: boolean;
   dryRun: boolean;
   dryRunNote: string | null;
-  scheduledShutdownAt: number | null;
+  /** A shutdown/restart/sleep scheduled on this PC (epoch ms). */
+  scheduled: { action: 'shutdown' | 'restart' | 'sleep'; at: number } | null;
+  keepAwake: boolean;
+  /** v2 features this PC offers to the phone. */
+  features: string[];
   pendingNotice: PowerAction | null;
   credentialsPersisted: boolean;
   /** One-off explanation shown on the sign-in screen (e.g. "this PC was unpaired"). */
@@ -82,6 +86,7 @@ export interface PcRemoteApi {
   createPairingCode(): Promise<IpcResult<PairingInfo>>;
   rename(name: string): Promise<IpcResult>;
   setPaused(paused: boolean): Promise<IpcResult>;
+  setKeepAwake(enabled: boolean): Promise<IpcResult>;
   setAutoStart(enabled: boolean): Promise<IpcResult>;
   setTheme(theme: UiTheme): Promise<IpcResult>;
   setServerUrl(url: string): Promise<IpcResult<string>>;
@@ -114,6 +119,20 @@ export interface MessageInfo {
   text: string;
   receivedAt: number;
   theme: UiTheme;
+}
+
+export interface FindInfo {
+  seconds: number;
+  /** Epoch ms at which the alert stops. */
+  deadline: number;
+  dryRun: boolean;
+  theme: UiTheme;
+}
+
+/** API exposed to the Find my PC window as `window.pcRemoteFind`. */
+export interface FindApi {
+  getInfo(): Promise<FindInfo | null>;
+  found(): void;
 }
 
 /** API exposed to the message window as `window.pcRemoteMessage`. */

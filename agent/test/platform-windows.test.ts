@@ -2,8 +2,12 @@ import { commandParamSchemas } from '@pc-remote/shared';
 import { describe, expect, it } from 'vitest';
 import {
   BATTERY_SCRIPT,
+  CLOSE_APP_SCRIPT,
   createWindowsDriver,
+  LIST_APPS_SCRIPT,
+  parseWindowsApps,
   parseWindowsBattery,
+  parseWindowsNowPlaying,
   parseWindowsVolume,
   SLEEP_SCRIPT,
   VOLUME_SCRIPT,
@@ -113,5 +117,71 @@ describe('Windows output parsers', () => {
       charging: false,
     });
     expect(parseWindowsBattery('{"BatteryStatus":1}')).toBeNull();
+  });
+});
+
+describe('Windows v2', () => {
+  it('reads media, windows and brightness with read-only probes and passes values only via env', async () => {
+    const { driver, calls } = setup('');
+    await driver.listApps();
+    await driver.getBrightness();
+    await driver.setBrightness(150);
+    await driver.closeApp({ pid: 12, name: 'notepad' });
+    await driver.mediaControl('previous');
+    expect(calls.every((call) => call.file === POWERSHELL)).toBe(true);
+    expect(calls.map((call) => call.options?.env)).toEqual([
+      undefined,
+      undefined,
+      { PCREMOTE_BRIGHTNESS: '100' },
+      { PCREMOTE_APP_PID: '12', PCREMOTE_APP_NAME: 'notepad' },
+      { PCREMOTE_MEDIA_ACTION: 'previous' },
+    ]);
+    // No user value is ever part of the script text.
+    for (const call of calls) expect(decodePowerShell(call.args.at(-1) ?? '')).not.toContain('notepad');
+  });
+
+  it('closes apps only through WM_CLOSE (never by killing the process)', () => {
+    expect(CLOSE_APP_SCRIPT).toContain('CloseMainWindow');
+    expect(CLOSE_APP_SCRIPT).not.toMatch(/Stop-Process|taskkill|\.Kill\(/i);
+    expect(LIST_APPS_SCRIPT).toContain('IsWindowVisible');
+  });
+
+  it('offers brightness only when the screen reports a level', async () => {
+    expect(await setup('').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps']);
+    expect(await setup('65\r\n').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps', 'brightness']);
+  });
+
+  it('parses the app list and drops malformed entries and bad icons', () => {
+    const apps = parseWindowsApps(
+      JSON.stringify([
+        { pid: 1, name: 'notepad', label: 'Notepad', title: 'a.txt', icon: 'data:image/png;base64,AAAA' },
+        { pid: 2, name: 'evil', label: '', title: 'x', icon: 'javascript:alert(1)' },
+        { pid: 'x', name: 'bad' },
+        null,
+      ]),
+    );
+    expect(apps).toEqual([
+      { pid: 1, name: 'notepad', label: 'Notepad', title: 'a.txt', icon: 'data:image/png;base64,AAAA' },
+      { pid: 2, name: 'evil', title: 'x', icon: null },
+    ]);
+    // PowerShell prints a single object (not an array) when only one app is open.
+    expect(parseWindowsApps('{"pid":3,"name":"code","title":"t","icon":null}')).toHaveLength(1);
+    expect(parseWindowsApps('')).toEqual([]);
+    expect(parseWindowsApps('not json')).toEqual([]);
+  });
+
+  it('parses "now playing" lines, keeping the track when the artwork is unusable', () => {
+    expect(
+      parseWindowsNowPlaying('{"title":"Song","artist":"Band","album":"","app":"Spotify.exe","status":"playing","art":null}'),
+    ).toEqual({ title: 'Song', artist: 'Band', app: 'Spotify', status: 'playing', art: null });
+    expect(parseWindowsNowPlaying('{"title":"Song","artist":"","app":"Chrome","status":"paused","art":"data:text/html;base64,AAAA"}')).toEqual({
+      title: 'Song',
+      artist: '',
+      app: 'Chrome',
+      status: 'paused',
+      art: null,
+    });
+    expect(parseWindowsNowPlaying('null')).toBeNull();
+    expect(parseWindowsNowPlaying('{"title":""}')).toBeNull();
   });
 });

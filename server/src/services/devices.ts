@@ -1,4 +1,4 @@
-import { type DeviceDto, type SystemStats, WS_CLOSE } from '@pc-remote/shared';
+import { type DeviceDto, type Feature, type NowPlaying, type ScheduledState, type SystemStats, WS_CLOSE } from '@pc-remote/shared';
 import type { Db } from '../db.ts';
 import type { Device } from '../generated/prisma/client.ts';
 import type { Clock } from '../lib/clock.ts';
@@ -8,7 +8,7 @@ import type { Hub } from '../ws/hub.ts';
 import type { AuditService } from './audit.ts';
 import type { RequestMeta } from './auth.ts';
 import type { CommandService } from './commands.ts';
-import { toDeviceDto } from './dto.ts';
+import { parseStoredFeatures, parseStoredState, toDeviceDto } from './dto.ts';
 
 const DEVICE_TOKEN_PREFIX = 'pcr_dev';
 /** lastSeenAt/lastStats are written at most this often per device (heartbeats are frequent). */
@@ -159,13 +159,42 @@ export class DeviceService {
     });
   }
 
+  /** v2: stores the PC's reported features and state (called only when they change). */
+  async saveAgentState(
+    deviceId: string,
+    data: { features?: Feature[]; keepAwake?: boolean; scheduled?: ScheduledState | null },
+  ): Promise<void> {
+    const device = await this.db.device.findUnique({ where: { id: deviceId }, select: { state: true } });
+    if (!device) return;
+    const state = parseStoredState(device.state);
+    if (data.keepAwake !== undefined) state.keepAwake = data.keepAwake;
+    if (data.scheduled !== undefined) state.scheduled = data.scheduled;
+    await this.db.device.updateMany({
+      where: { id: deviceId, revoked: false },
+      data: {
+        state: JSON.stringify(state),
+        ...(data.features ? { features: JSON.stringify(data.features) } : {}),
+      },
+    });
+  }
+
   /** Pushes the current live status of a device to its owner's phone sockets. */
   async publishStatus(deviceId: string, userId: string): Promise<void> {
     const live = this.hub.liveStatus(deviceId);
     let lastSeenAt: string | null = this.clock.now().toISOString();
+    let features = live.features;
+    let keepAwake = live.keepAwake;
+    let scheduled = live.scheduled;
     if (!live.online) {
-      const device = await this.db.device.findUnique({ where: { id: deviceId }, select: { lastSeenAt: true } });
+      const device = await this.db.device.findUnique({
+        where: { id: deviceId },
+        select: { lastSeenAt: true, features: true, state: true },
+      });
       lastSeenAt = device?.lastSeenAt?.toISOString() ?? null;
+      const stored = parseStoredState(device?.state ?? null);
+      features = parseStoredFeatures(device?.features ?? null);
+      keepAwake = stored.keepAwake;
+      scheduled = stored.scheduled;
     }
     this.hub.broadcastToUser(userId, {
       type: 'device_status',
@@ -175,7 +204,15 @@ export class DeviceService {
       dryRun: live.dryRun,
       lastSeenAt,
       stats: live.stats,
+      features: features ?? [],
+      keepAwake: keepAwake ?? false,
+      scheduled: scheduled ? { action: scheduled.action, at: new Date(scheduled.at).toISOString() } : null,
     });
+  }
+
+  /** v2: pushes what is playing on a PC to its owner's phone sockets. */
+  publishMedia(deviceId: string, userId: string, nowPlaying: NowPlaying | null): void {
+    this.hub.broadcastToUser(userId, { type: 'device_media', deviceId, nowPlaying });
   }
 
   toDto(device: Device): DeviceDto {

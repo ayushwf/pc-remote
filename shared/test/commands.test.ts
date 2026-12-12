@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPairUrl,
+  COMMAND_FEATURE,
   COMMAND_META,
   COMMAND_TYPES,
   commandParamSchemas,
   extractPairingCode,
   isSafeHttpUrl,
   needsPowerNotice,
+  featureListSchema,
   parseCommandRequest,
+  scheduleTimeError,
 } from '../src/index.ts';
 
 describe('command whitelist', () => {
@@ -18,9 +21,9 @@ describe('command whitelist', () => {
     }
   });
 
-  it('marks exactly shutdown, restart and log off as destructive', () => {
+  it('marks exactly shutdown, restart, log off and scheduling them as destructive', () => {
     const destructive = COMMAND_TYPES.filter((t) => COMMAND_META[t].destructive).sort();
-    expect(destructive).toEqual(['log_off', 'restart', 'shutdown']);
+    expect(destructive).toEqual(['log_off', 'restart', 'schedule_action', 'shutdown']);
   });
 
   it('rejects unknown command types (no arbitrary execution)', () => {
@@ -136,5 +139,48 @@ describe('pairing URLs', () => {
     expect(extractPairingCode('https://x.example/pair#code=1234567')).toBeNull();
     expect(extractPairingCode('12345')).toBeNull();
     expect(extractPairingCode('hello')).toBeNull();
+  });
+});
+
+describe('v2 command parameters', () => {
+  it('accepts only valid parameters for the new commands', () => {
+    const ok = (type: string, params: unknown) => parseCommandRequest({ type, params }).ok;
+    expect(ok('close_app', { pid: 42, name: 'notepad' })).toBe(true);
+    expect(ok('close_app', { pid: 0, name: 'notepad' })).toBe(false);
+    expect(ok('close_app', { pid: 42, name: '' })).toBe(false);
+    expect(ok('close_app', { pid: 42, name: 'notepad', force: true })).toBe(false);
+    expect(ok('brightness_set', { level: 0 })).toBe(true);
+    expect(ok('brightness_set', { level: 100.5 })).toBe(false);
+    expect(ok('keep_awake', { enabled: true })).toBe(true);
+    expect(ok('keep_awake', {})).toBe(false);
+    expect(ok('clipboard_set', { text: 'x'.repeat(10_000) })).toBe(true);
+    expect(ok('clipboard_set', { text: 'x'.repeat(10_001) })).toBe(false);
+    expect(ok('clipboard_set', { text: 'a\u0000b' })).toBe(false);
+    expect(ok('schedule_action', { action: 'sleep', at: '2026-12-24T22:00:00.000Z' })).toBe(true);
+    expect(ok('schedule_action', { action: 'sleep', at: '2026-12-24T23:00:00+01:00' })).toBe(true);
+    expect(ok('schedule_action', { action: 'sleep', at: 'tomorrow' })).toBe(false);
+    expect(ok('schedule_action', { action: 'log_off', at: '2026-12-24T22:00:00.000Z' })).toBe(false);
+    expect(ok('find_pc', { seconds: 600 })).toBe(false);
+  });
+
+  it('checks the schedule window against a clock', () => {
+    const now = Date.parse('2026-12-12T10:00:00Z');
+    expect(scheduleTimeError(now + 30_000, now)).toBe('Pick a time at least a minute from now.');
+    expect(scheduleTimeError(now + 61_000, now)).toBeNull();
+    expect(scheduleTimeError(now + 7 * 86_400_000, now)).toBeNull();
+    expect(scheduleTimeError(now + 7 * 86_400_000 + 1, now)).toBe('Pick a time within the next 7 days.');
+    expect(scheduleTimeError(Number.NaN, now)).toBe('Enter a valid time.');
+  });
+
+  it('maps every v2 command to the feature it needs, and v1 commands to none', () => {
+    expect(COMMAND_FEATURE.lock).toBeUndefined();
+    expect(COMMAND_FEATURE.close_app).toBe('apps');
+    expect(COMMAND_FEATURE.schedule_action).toBe('schedule');
+    const v2 = COMMAND_TYPES.slice(COMMAND_TYPES.indexOf('media_play_pause'));
+    expect(v2.every((type) => COMMAND_FEATURE[type] !== undefined)).toBe(true);
+  });
+
+  it('drops unknown feature names instead of rejecting the list', () => {
+    expect(featureListSchema.parse(['apps', 'warp_drive', 'apps', 'media'])).toEqual(['apps', 'media']);
   });
 });

@@ -14,6 +14,7 @@ const api: PcRemoteApi = {
   createPairingCode: () => invoke<IpcResult<PairingInfo>>('agent:create-pairing-code'),
   rename: (name) => invoke<IpcResult>('agent:rename', name),
   setPaused: (paused) => invoke<IpcResult>('agent:set-paused', paused),
+  setKeepAwake: (enabled) => invoke<IpcResult>('agent:set-keep-awake', enabled),
   setAutoStart: (enabled) => invoke<IpcResult>('agent:set-auto-start', enabled),
   setTheme: (theme) => invoke<IpcResult>('agent:set-theme', theme),
   setServerUrl: (url) => invoke<IpcResult<string>>('agent:set-server-url', url),

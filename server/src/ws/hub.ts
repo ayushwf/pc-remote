@@ -5,7 +5,7 @@
  * instance (see README "Scaling"). Every agent and phone socket of a user must
  * terminate on the same process for relaying to work.
  */
-import type { ServerToAgentMessage, ServerToClientMessage, SystemStats } from '@pc-remote/shared';
+import type { Feature, NowPlaying, ScheduledState, ServerToAgentMessage, ServerToClientMessage, SystemStats } from '@pc-remote/shared';
 import { WebSocket } from 'ws';
 
 export interface AgentConnection {
@@ -17,6 +17,12 @@ export interface AgentConnection {
   paused: boolean;
   dryRun: boolean;
   stats: SystemStats | null;
+  /** Protocol the agent speaks (1 = v1 agent, 2 = v2). */
+  protocol: number;
+  features: Feature[];
+  keepAwake: boolean;
+  scheduled: ScheduledState | null;
+  nowPlaying: NowPlaying | null;
 }
 
 export interface ClientConnection {
@@ -30,6 +36,11 @@ export interface LiveStatus {
   paused: boolean;
   dryRun: boolean;
   stats: SystemStats | null;
+  /** v2 state; null when the PC is offline (the stored state is used instead). */
+  features: Feature[] | null;
+  keepAwake: boolean | null;
+  scheduled: ScheduledState | null | undefined;
+  nowPlaying: NowPlaying | null;
 }
 
 function sendJson(socket: WebSocket, message: unknown): Promise<boolean> {
@@ -68,8 +79,19 @@ export class Hub {
 
   liveStatus(deviceId: string): LiveStatus {
     const conn = this.agents.get(deviceId);
-    if (!conn) return { online: false, paused: false, dryRun: false, stats: null };
-    return { online: true, paused: conn.paused, dryRun: conn.dryRun, stats: conn.stats };
+    if (!conn) {
+      return { online: false, paused: false, dryRun: false, stats: null, features: null, keepAwake: null, scheduled: undefined, nowPlaying: null };
+    }
+    return {
+      online: true,
+      paused: conn.paused,
+      dryRun: conn.dryRun,
+      stats: conn.stats,
+      features: conn.protocol >= 2 ? conn.features : [],
+      keepAwake: conn.keepAwake,
+      scheduled: conn.scheduled,
+      nowPlaying: conn.nowPlaying,
+    };
   }
 
   sendToAgent(deviceId: string, message: ServerToAgentMessage): Promise<boolean> {

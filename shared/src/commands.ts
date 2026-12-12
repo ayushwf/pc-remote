@@ -8,11 +8,15 @@
  */
 import { z } from 'zod';
 import {
+  APPS_MAX,
+  BRIGHTNESS_STEP_DEFAULT,
+  CLIPBOARD_MAX_LENGTH,
   ERROR_MESSAGE_MAX_LENGTH,
   SCREENSHOT_MAX_BYTES,
   SHUTDOWN_DELAYS_SECONDS,
   VOLUME_STEP_DEFAULT,
 } from './constants.ts';
+import { type Feature, nowPlayingSchema, scheduleActionSchema } from './features.ts';
 import { firstIssueMessage, httpUrlSchema, messageTextSchema, platformSchema } from './validation.ts';
 
 export const COMMAND_TYPES = [
@@ -30,6 +34,19 @@ export const COMMAND_TYPES = [
   'screenshot',
   'open_url',
   'system_status',
+  // v2
+  'media_play_pause',
+  'media_next',
+  'media_previous',
+  'list_apps',
+  'close_app',
+  'find_pc',
+  'brightness_up',
+  'brightness_down',
+  'brightness_set',
+  'keep_awake',
+  'clipboard_set',
+  'schedule_action',
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];
@@ -42,6 +59,20 @@ const shutdownDelaySchema = z.literal(SHUTDOWN_DELAYS_SECONDS, {
 });
 
 const volumeStepSchema = z.number().int().min(1).max(50).default(VOLUME_STEP_DEFAULT);
+const brightnessStepSchema = z.number().int().min(1).max(50).default(BRIGHTNESS_STEP_DEFAULT);
+
+/** Text for the PC clipboard: any characters except NUL, up to CLIPBOARD_MAX_LENGTH. */
+export const clipboardTextSchema = z
+  .string()
+  .min(1, 'Enter some text to send.')
+  .max(CLIPBOARD_MAX_LENGTH, `Use at most ${CLIPBOARD_MAX_LENGTH} characters.`)
+  .refine((text) => !text.includes('\u0000'), 'The text contains an invalid character.');
+
+/** A process with a visible window, identified by its process id and name. */
+export const appTargetSchema = z.strictObject({
+  pid: z.number().int().positive().max(2_147_483_647),
+  name: z.string().trim().min(1).max(128),
+});
 
 /** Parameter schema for every command type. Unknown keys are rejected. */
 export const commandParamSchemas = {
@@ -59,6 +90,20 @@ export const commandParamSchemas = {
   screenshot: noParams,
   open_url: z.strictObject({ url: httpUrlSchema }),
   system_status: noParams,
+  media_play_pause: noParams,
+  media_next: noParams,
+  media_previous: noParams,
+  list_apps: noParams,
+  close_app: appTargetSchema,
+  find_pc: noParams,
+  brightness_up: z.strictObject({ step: brightnessStepSchema }),
+  brightness_down: z.strictObject({ step: brightnessStepSchema }),
+  brightness_set: z.strictObject({ level: z.number().int().min(0).max(100) }),
+  keep_awake: z.strictObject({ enabled: z.boolean() }),
+  clipboard_set: z.strictObject({ text: clipboardTextSchema }),
+  // The time window (at least a minute ahead, at most 7 days) is checked separately by the
+  // server and the PC (see scheduleTimeError), because it depends on each one's clock.
+  schedule_action: z.strictObject({ action: scheduleActionSchema, at: z.iso.datetime({ offset: true }) }),
 } as const satisfies Record<CommandType, z.ZodType>;
 
 export type CommandParams = {
@@ -118,6 +163,34 @@ export const COMMAND_META: Record<CommandType, CommandMeta> = {
   screenshot: { label: 'Screenshot', description: 'Capture the screen', destructive: false },
   open_url: { label: 'Open URL', description: 'Open a web page in the default browser', destructive: false },
   system_status: { label: 'Refresh status', description: 'CPU, memory, disk, battery, uptime', destructive: false },
+  media_play_pause: { label: 'Play / pause', description: 'Play or pause the current media', destructive: false },
+  media_next: { label: 'Next track', description: 'Skip to the next track', destructive: false },
+  media_previous: { label: 'Previous track', description: 'Go back to the previous track', destructive: false },
+  list_apps: { label: 'List open apps', description: 'Apps with a visible window', destructive: false },
+  close_app: { label: 'Close app', description: 'Ask an app to close (like clicking X)', destructive: false },
+  find_pc: { label: 'Find my PC', description: 'Play a loud alert on the PC', destructive: false },
+  brightness_up: { label: 'Brightness up', description: 'Raise the screen brightness', destructive: false },
+  brightness_down: { label: 'Brightness down', description: 'Lower the screen brightness', destructive: false },
+  brightness_set: { label: 'Set brightness', description: 'Set the screen brightness', destructive: false },
+  keep_awake: { label: 'Keep awake', description: 'Stop the PC from going to sleep', destructive: false },
+  clipboard_set: { label: 'Send to clipboard', description: "Put text on the PC's clipboard", destructive: false },
+  schedule_action: { label: 'Schedule', description: 'Shut down, restart or sleep at a set time', destructive: true },
+};
+
+/** The v2 feature a command needs on the PC. v1 commands need none. */
+export const COMMAND_FEATURE: Partial<Record<CommandType, Feature>> = {
+  media_play_pause: 'media',
+  media_next: 'media',
+  media_previous: 'media',
+  list_apps: 'apps',
+  close_app: 'apps',
+  find_pc: 'find_pc',
+  brightness_up: 'brightness',
+  brightness_down: 'brightness',
+  brightness_set: 'brightness',
+  keep_awake: 'keep_awake',
+  clipboard_set: 'clipboard',
+  schedule_action: 'schedule',
 };
 
 /** Commands that show the 10-second on-PC notice (unless a shutdown delay already covers it). */
@@ -210,12 +283,37 @@ const scheduledResult = z.object({
 });
 const statusResult = z.object({ kind: z.literal('status'), status: systemStatusSchema });
 
+/** An app with a visible window. `icon` is a small PNG data URL when available. */
+export const appInfoSchema = z.object({
+  pid: z.number().int().positive(),
+  /** Process name (used to check, when closing, that the window still belongs to the same app). */
+  name: z.string().max(128),
+  /** Friendly name where the OS provides one, e.g. "Google Chrome". */
+  label: z.string().max(128).optional(),
+  title: z.string().max(300),
+  icon: z
+    .string()
+    .max(12_000)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, 'Invalid icon')
+    .nullable(),
+});
+export type AppInfo = z.infer<typeof appInfoSchema>;
+
+const appsResult = z.object({ kind: z.literal('apps'), apps: z.array(appInfoSchema).max(APPS_MAX) });
+const brightnessResult = z.object({ kind: z.literal('brightness'), level: percent.nullable(), message: resultMessage });
+const keepAwakeResult = z.object({ kind: z.literal('keep_awake'), enabled: z.boolean(), message: resultMessage });
+const mediaResult = z.object({ kind: z.literal('media'), nowPlaying: nowPlayingSchema.nullable(), message: resultMessage });
+
 /** Result as sent by the agent. Screenshots carry the image inline (base64). */
 export const agentCommandResultSchema = z.discriminatedUnion('kind', [
   messageResult,
   volumeResult,
   scheduledResult,
   statusResult,
+  appsResult,
+  brightnessResult,
+  keepAwakeResult,
+  mediaResult,
   z.object({
     kind: z.literal('screenshot'),
     mime: screenshotMime,
@@ -235,6 +333,10 @@ export const commandResultSchema = z.discriminatedUnion('kind', [
   volumeResult,
   scheduledResult,
   statusResult,
+  appsResult,
+  brightnessResult,
+  keepAwakeResult,
+  mediaResult,
   z.object({
     kind: z.literal('screenshot'),
     mime: screenshotMime,

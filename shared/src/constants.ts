@@ -26,6 +26,14 @@ export const SHUTDOWN_DELAYS_SECONDS = [0, 60, 300, 1800] as const;
 export type ShutdownDelaySeconds = (typeof SHUTDOWN_DELAYS_SECONDS)[number];
 
 export const VOLUME_STEP_DEFAULT = 10;
+export const BRIGHTNESS_STEP_DEFAULT = 10;
+
+/** Longest text that can be sent to the PC's clipboard. */
+export const CLIPBOARD_MAX_LENGTH = 10_000;
+/** How long the "Find my PC" alert plays (unless someone presses "Found it"). */
+export const FIND_PC_SECONDS = 10;
+/** At most this many open apps are listed. */
+export const APPS_MAX = 60;
 
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 /** Seconds the first WebSocket frame (auth) may take before the server closes the socket. */

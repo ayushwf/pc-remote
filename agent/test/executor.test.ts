@@ -1,4 +1,4 @@
-import { COMMAND_TYPES, type CommandRequest, parseCommandRequest } from '@pc-remote/shared';
+import { COMMAND_TYPES, type CommandRequest, type Feature, FEATURES, type NowPlaying, parseCommandRequest } from '@pc-remote/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandExecutor, cleanStderr, describeError, PAUSED_MESSAGE, simulateVolume } from '../src/core/executor.ts';
 import { silentLogger } from '../src/core/logger.ts';
@@ -19,6 +19,11 @@ const SAMPLE_PARAMS: Record<string, Record<string, unknown>> = {
   volume_set: { level: 30 },
   show_message: { text: 'Dinner is ready' },
   open_url: { url: 'https://example.com' },
+  close_app: { pid: 4242, name: 'notepad' },
+  brightness_set: { level: 40 },
+  keep_awake: { enabled: true },
+  clipboard_set: { text: 'hello' },
+  schedule_action: { action: 'restart', at: new Date(Date.now() + 3_600_000).toISOString() },
 };
 
 interface Setup {
@@ -27,6 +32,7 @@ interface Setup {
   ui?: AgentUi;
   runner?: ProcessRunner;
   now?: () => number;
+  features?: readonly Feature[];
 }
 
 function setup(options: Setup = {}) {
@@ -37,6 +43,8 @@ function setup(options: Setup = {}) {
   const driver = createDriver('win32', createExec({ runner, dryRun, logger: silentLogger }), {
     windowsPaths: windowsPaths('C:\\Windows'),
   });
+  const state = { keepAwake: false, nowPlaying: null as NowPlaying | null };
+  const features = options.features ?? FEATURES;
   const executor = new CommandExecutor({
     driver,
     ui,
@@ -46,8 +54,11 @@ function setup(options: Setup = {}) {
     systemStatus: async () => STATUS_STUB,
     noticeSeconds: 10,
     ...(options.now ? { now: options.now } : {}),
+    features: () => features,
+    keepAwake: { get: () => state.keepAwake, set: (enabled) => (state.keepAwake = enabled) },
+    media: { get: () => state.nowPlaying, set: (nowPlaying) => (state.nowPlaying = nowPlaying) },
   });
-  return { executor, runner, calls: mock.calls, ui };
+  return { executor, runner, calls: mock.calls, ui, state };
 }
 
 let nextId = 0;

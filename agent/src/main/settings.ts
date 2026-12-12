@@ -9,6 +9,8 @@ const settingsSchema = z.object({
   paused: z.boolean().default(false),
   trayHintShown: z.boolean().default(false),
   theme: z.enum(['dark', 'light']).default('dark'),
+  /** Boot time (epoch ms) of the last "PC started" event, so restarts of the app don't repeat it. */
+  lastBootAt: z.number().optional(),
 });
 
 export type Settings = z.infer<typeof settingsSchema>;

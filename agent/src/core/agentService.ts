@@ -3,26 +3,33 @@
  * connection, command execution and local state. The Electron app and the simulated agent
  * used by the end-to-end test both drive this class.
  */
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import {
+  type ActivityEvent,
+  type ActivityType,
   type AgentCommandResult,
   COMMAND_META,
   deviceNameSchema,
   emailSchema,
+  type Feature,
   firstIssueMessage,
+  type NowPlaying,
   type PairingCodeResponse,
   parseCommandRequest,
   passwordSchema,
   type Platform,
+  PROTOCOL_VERSION,
 } from '@pc-remote/shared';
 import type { ActivityEntry, AgentPhase, AgentSnapshot } from '../contract.ts';
 import { AgentApi, ApiError, type FetchLike, type UserSession } from './api.ts';
 import { agentSocketUrl, normaliseServerUrl } from './buildInfo.ts';
 import { AgentConnection, type AgentConnectionOptions, type CommandMessage, type ConnectionState } from './connection.ts';
 import type { CredentialStore, StoredCredentials } from './credentials.ts';
-import { CommandExecutor, describeError, type ExecutionOutcome } from './executor.ts';
+import { CommandExecutor, describeError, DRY_RUN_TRACK, type ExecutionOutcome } from './executor.ts';
 import { createDriver, type DriverOptions, type PlatformDriver } from './platform/index.ts';
 import { createExec } from './runner.ts';
+import { type AgentStateStore, MemoryStateStore } from './stateStore.ts';
 import { SystemInfo } from './systemInfo.ts';
 import type { AgentUi, Logger, ProcessRunner } from './types.ts';
 
@@ -47,6 +54,8 @@ export interface AgentServiceOptions {
   onPausedChange?: (paused: boolean) => void;
   onPaired?: (name: string) => void;
   connectionOptions?: Partial<Pick<AgentConnectionOptions, 'backoff' | 'livenessTimeoutMs' | 'replacedDelayMs'>>;
+  /** Where the schedule, keep-awake and unsent activity survive restarts (default: memory). */
+  stateStore?: AgentStateStore;
 }
 
 export interface AuthInput {
@@ -59,6 +68,10 @@ export interface AuthInput {
 /** Commands must not run if they arrive this long after their expiry (allows for clock skew). */
 const LATE_TOLERANCE_MS = 10 * 60_000;
 const ACTIVITY_LIMIT = 50;
+/** Unsent timeline events kept while offline (oldest dropped first). */
+const ACTIVITY_QUEUE_LIMIT = 500;
+/** Driver features a dry-run PC simulates. */
+const SIMULATED_DRIVER_FEATURES: Feature[] = ['media', 'now_playing', 'apps', 'brightness'];
 
 export function isInsecureServerUrl(serverUrl: string): boolean {
   try {
@@ -82,6 +95,8 @@ function summarize(result: AgentCommandResult | undefined): string {
       return `Screenshot sent (${result.width}×${result.height}).`;
     case 'status':
       return 'System status sent.';
+    case 'apps':
+      return `Listed ${result.apps.length} open app${result.apps.length === 1 ? '' : 's'}.`;
     default:
       return result.message;
   }
@@ -102,6 +117,14 @@ export class AgentService {
   private notice: string | null = null;
   private activity: ActivityEntry[] = [];
   private activityId = 0;
+  // v2 state
+  private features: Feature[] = [];
+  private keepAwake = false;
+  private nowPlaying: NowPlaying | null = null;
+  private activityQueue: ActivityEvent[] = [];
+  private serverProtocol = 1;
+  private stopMedia: (() => void) | null = null;
+  private readonly stateStore: AgentStateStore;
   private readonly listeners = new Set<(snapshot: AgentSnapshot) => void>();
   private readonly hostname: string;
   readonly driver: PlatformDriver;
@@ -111,6 +134,7 @@ export class AgentService {
   constructor(private readonly options: AgentServiceOptions) {
     this.serverUrl = options.serverUrl;
     this.paused = options.paused ?? false;
+    this.stateStore = options.stateStore ?? new MemoryStateStore();
     this.hostname = options.hostname ?? os.hostname();
     const exec = createExec({ runner: options.runner, dryRun: options.dryRun, logger: options.logger });
     this.driver = createDriver(options.platform, exec, options.driverOptions);
@@ -128,7 +152,15 @@ export class AgentService {
       isPaused: () => this.paused,
       systemStatus: () => this.systemInfo.status(),
       ...(options.noticeSeconds !== undefined ? { noticeSeconds: options.noticeSeconds } : {}),
-      onScheduleChange: () => this.emit(),
+      onScheduleChange: () => {
+        void this.persist();
+        this.connection?.sendHeartbeatNow();
+        this.emit();
+      },
+      onScheduleSkipped: () => this.recordActivity('schedule_skipped'),
+      features: () => this.features,
+      keepAwake: { get: () => this.keepAwake, set: (enabled) => this.setKeepAwake(enabled) },
+      media: { get: () => this.nowPlaying, set: (nowPlaying) => this.updateNowPlaying(nowPlaying) },
     });
   }
 
@@ -155,7 +187,9 @@ export class AgentService {
       paused: this.paused,
       dryRun: this.options.dryRun,
       dryRunNote: this.options.dryRunNote ?? null,
-      scheduledShutdownAt: this.executor.scheduledShutdown?.executeAt ?? null,
+      scheduled: this.scheduledState(),
+      keepAwake: this.keepAwake,
+      features: [...this.features],
       pendingNotice: this.executor.pendingNotice,
       credentialsPersisted: this.options.credentials.persistent,
       notice: this.notice,
@@ -177,6 +211,8 @@ export class AgentService {
   // ----- lifecycle -----------------------------------------------------------
 
   async init(): Promise<void> {
+    await this.restoreState();
+    this.features = await this.computeFeatures();
     let stored: StoredCredentials | null = null;
     try {
       stored = await this.options.credentials.load();
@@ -198,6 +234,7 @@ export class AgentService {
   async dispose(): Promise<void> {
     this.stopConnection();
     this.executor.dispose();
+    await this.persist();
     await this.discardPending();
     this.listeners.clear();
   }
@@ -368,6 +405,120 @@ export class AgentService {
     this.connection?.reconnectNow();
   }
 
+  // ----- v2: features, keep-awake, activity timeline, media -------------------------------
+
+  /** Records a security timeline event (lock, unlock, sleep, ...) and sends it when possible. */
+  recordActivity(type: ActivityType, at = Date.now(), options: { sync?: boolean } = {}): void {
+    this.activityQueue.push({ id: randomUUID(), type, at: Math.max(0, Math.round(at)) });
+    if (this.activityQueue.length > ACTIVITY_QUEUE_LIMIT) this.activityQueue.splice(0, this.activityQueue.length - ACTIVITY_QUEUE_LIMIT);
+    if (options.sync && this.stateStore.saveSync) this.stateStore.saveSync(this.persistedState());
+    else void this.persist();
+    this.flushActivity();
+  }
+
+  /** Called by the host (tray, window) as well as by the keep_awake command. */
+  setKeepAwake(enabled: boolean): void {
+    if (this.keepAwake === enabled) return;
+    this.keepAwake = enabled;
+    if (!this.options.dryRun) this.options.ui.setKeepAwake?.(enabled);
+    else this.options.logger.info(`[DRY RUN] would ${enabled ? 'stop' : 'allow'} the PC from sleeping`);
+    void this.persist();
+    this.connection?.sendHeartbeatNow();
+    this.emit();
+  }
+
+  private scheduledState(): { action: 'shutdown' | 'restart' | 'sleep'; at: number } | null {
+    const scheduled = this.executor.scheduledShutdown;
+    return scheduled ? { action: scheduled.action, at: scheduled.executeAt } : null;
+  }
+
+  private persistedState() {
+    return { scheduled: this.scheduledState(), keepAwake: this.keepAwake, activity: [...this.activityQueue] };
+  }
+
+  private async persist(): Promise<void> {
+    try {
+      await this.stateStore.save(this.persistedState());
+    } catch (err) {
+      this.options.logger.warn(`Could not save the PC state: ${describeError(err)}`);
+    }
+  }
+
+  private async restoreState(): Promise<void> {
+    let state;
+    try {
+      state = await this.stateStore.load();
+    } catch (err) {
+      this.options.logger.warn(`Could not read the saved PC state: ${describeError(err)}`);
+      return;
+    }
+    this.activityQueue = state.activity;
+    if (state.keepAwake) {
+      this.keepAwake = true;
+      if (!this.options.dryRun) this.options.ui.setKeepAwake?.(true);
+    }
+    if (state.scheduled) this.executor.restoreSchedule({ action: state.scheduled.action, executeAt: state.scheduled.at });
+  }
+
+  private async computeFeatures(): Promise<Feature[]> {
+    const ui = this.options.ui;
+    const features: Feature[] = ['schedule', 'activity'];
+    if (ui.findPc) features.push('find_pc');
+    if (ui.writeClipboard) features.push('clipboard');
+    if (ui.setKeepAwake) features.push('keep_awake');
+    if (this.options.dryRun) {
+      features.push(...SIMULATED_DRIVER_FEATURES);
+    } else {
+      try {
+        features.push(...(await this.driver.probeFeatures()));
+      } catch (err) {
+        this.options.logger.warn(`Could not detect PC features: ${describeError(err)}`);
+      }
+    }
+    return [...new Set(features)];
+  }
+
+  private flushActivity(): void {
+    if (this.serverProtocol < 2 || this.activityQueue.length === 0) return;
+    const batch = this.activityQueue.slice(0, 50);
+    this.connection?.send({ type: 'activity', events: batch });
+  }
+
+  private onActivityAck(ids: string[]): void {
+    const acked = new Set(ids);
+    const before = this.activityQueue.length;
+    this.activityQueue = this.activityQueue.filter((event) => !acked.has(event.id));
+    if (this.activityQueue.length !== before) {
+      void this.persist();
+      this.flushActivity(); // next batch, if any
+    }
+  }
+
+  private updateNowPlaying(nowPlaying: NowPlaying | null): void {
+    if (JSON.stringify(nowPlaying) === JSON.stringify(this.nowPlaying)) return;
+    this.nowPlaying = nowPlaying;
+    if (this.serverProtocol >= 2) this.connection?.send({ type: 'media', nowPlaying });
+  }
+
+  private startMediaWatch(): void {
+    this.stopMediaWatch();
+    if (!this.features.includes('now_playing')) return;
+    if (this.options.dryRun) {
+      this.updateNowPlaying(this.nowPlaying ?? DRY_RUN_TRACK);
+      if (this.serverProtocol >= 2) this.connection?.send({ type: 'media', nowPlaying: this.nowPlaying });
+      return;
+    }
+    const runner = this.options.runner;
+    const spawn = runner.spawnLines ? runner.spawnLines.bind(runner) : undefined;
+    this.stopMedia = this.driver.watchMedia(spawn, (nowPlaying) => this.updateNowPlaying(nowPlaying));
+    if (this.nowPlaying && this.serverProtocol >= 2) this.connection?.send({ type: 'media', nowPlaying: this.nowPlaying });
+  }
+
+  private stopMediaWatch(): void {
+    this.stopMedia?.();
+    this.stopMedia = null;
+  }
+
   clearNotice(): void {
     this.notice = null;
     this.emit();
@@ -444,20 +595,37 @@ export class AgentService {
         stats: await this.systemInfo.stats(),
         paused: this.paused,
         dryRun: this.options.dryRun,
+        features: this.features,
+        keepAwake: this.keepAwake,
+        scheduled: this.scheduledState(),
       }),
-      initialState: () => ({ paused: this.paused, dryRun: this.options.dryRun }),
+      initialState: () => ({
+        paused: this.paused,
+        dryRun: this.options.dryRun,
+        protocol: PROTOCOL_VERSION,
+        features: this.features,
+        keepAwake: this.keepAwake,
+        scheduled: this.scheduledState(),
+      }),
       onCommand: (message) => void this.handleCommand(connection, message),
       onCredentialsRejected: (reason) => void this.handleCredentialsRejected(reason),
       onStateChange: (state, detail) => {
         this.connectionState = state;
         this.connectionDetail = detail;
+        if (state !== 'online') this.stopMediaWatch();
         this.emit();
       },
-      onAuthenticated: ({ name, paired }) => {
+      onAuthenticated: ({ name, paired, protocol }) => {
         this.deviceName = name;
+        this.serverProtocol = protocol;
         this.setPaired(paired);
+        if (protocol >= 2) {
+          this.flushActivity();
+          this.startMediaWatch();
+        }
         this.emit();
       },
+      onActivityAck: (ids) => this.onActivityAck(ids),
       onPaired: (name) => {
         this.deviceName = name;
         this.setPaired(true);
@@ -474,6 +642,7 @@ export class AgentService {
   }
 
   private stopConnection(): void {
+    this.stopMediaWatch();
     this.connection?.stop();
     this.connection = null;
   }

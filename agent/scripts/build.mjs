@@ -54,7 +54,7 @@ await Promise.all([
   // Preload scripts (sandboxed: only the "electron" module is available).
   build({
     ...common,
-    entryPoints: ['preload', 'noticePreload', 'messagePreload'].map((name) => path.join(root, `src/preload/${name}.ts`)),
+    entryPoints: ['preload', 'noticePreload', 'messagePreload', 'findPreload'].map((name) => path.join(root, `src/preload/${name}.ts`)),
     outdir: path.join(dist, 'preload'),
     platform: 'node',
     format: 'cjs',
@@ -64,7 +64,7 @@ await Promise.all([
   // Renderer pages (browser code, no Node.js).
   build({
     ...common,
-    entryPoints: ['app', 'notice', 'message'].map((name) => path.join(root, `src/renderer/${name}.ts`)),
+    entryPoints: ['app', 'notice', 'message', 'find'].map((name) => path.join(root, `src/renderer/${name}.ts`)),
     outdir: path.join(dist, 'renderer'),
     platform: 'browser',
     format: 'iife',
@@ -72,7 +72,7 @@ await Promise.all([
   }),
 ]);
 
-for (const file of ['index.html', 'notice.html', 'message.html', 'styles.css']) {
+for (const file of ['index.html', 'notice.html', 'message.html', 'find.html', 'styles.css']) {
   await cp(path.join(root, 'src/renderer', file), path.join(dist, 'renderer', file));
 }
 await cp(path.join(root, 'assets'), path.join(dist, 'assets'), { recursive: true });

@@ -7,6 +7,7 @@ import { limitAfterAuth } from '../lib/rateLimit.ts';
 
 const idParams = z.object({ id: z.string() });
 const historyQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(20) });
+const activityQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) });
 
 /** Ids that are not UUIDs cannot exist; answer 404 exactly like an unknown/foreign id. */
 function parseId(params: unknown, what: string): string {
@@ -53,6 +54,12 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
     const deviceId = parseId(request.params, 'Device');
     const { limit } = parseOrThrow(historyQuery, request.query);
     return { commands: await services.commands.listForDevice(getUser(request).userId, deviceId, limit) };
+  });
+
+  app.get('/api/devices/:id/activity', { preHandler: requireUser }, async (request) => {
+    const deviceId = parseId(request.params, 'Device');
+    const { limit } = parseOrThrow(activityQuery, request.query);
+    return { events: await services.activity.listForDevice(getUser(request).userId, deviceId, limit) };
   });
 
   app.get('/api/commands/:id', { preHandler: requireUser }, async (request) => {

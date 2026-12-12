@@ -3,8 +3,8 @@
  * distributions/desktops, so several actions try a list of tools in order.
  */
 import { readdir, readFile } from 'node:fs/promises';
-import type { BatteryInfo } from '@pc-remote/shared';
-import type { Invocation, VolumeOp, VolumeState } from '../types.ts';
+import { type AppInfo, APPS_MAX, type BatteryInfo, type Feature, type NowPlaying, nowPlayingSchema } from '@pc-remote/shared';
+import type { Invocation, MediaAction, VolumeOp, VolumeState } from '../types.ts';
 import { clampPercent, type Exec, firstAvailable, isNotFound, type PlatformDriver } from './driver.ts';
 
 export interface LinuxEnvironment {
@@ -47,7 +47,60 @@ export function linuxInvocations(env: LinuxEnvironment) {
       throw new Error('Cannot determine the session to log off');
     },
     openUrl: (url: string) => run('xdg-open', [url]),
+    // v2: optional desktop tools, detected at start-up with read-only probes.
+    playerctlVersion: () => run('playerctl', ['--version'], false),
+    media: (action: MediaAction) => run('playerctl', [PLAYERCTL_ACTION[action]]),
+    mediaWatch: () => run('playerctl', ['--follow', 'metadata', '--format', PLAYERCTL_FORMAT], false),
+    wmctrlCheck: () => run('wmctrl', ['-m'], false),
+    listWindows: () => run('wmctrl', ['-lp'], false),
+    closeWindow: (windowId: string) => {
+      if (!/^0x[0-9a-f]{1,16}$/i.test(windowId)) throw new Error('Invalid window id');
+      return run('wmctrl', ['-ic', windowId]);
+    },
+    brightnessGet: () => run('brightnessctl', ['-m', '-c', 'backlight'], false),
+    brightnessSet: (level: number) => run('brightnessctl', ['-m', '-c', 'backlight', 'set', `${clampPercent(level)}%`]),
   };
+}
+
+const PLAYERCTL_ACTION: Record<MediaAction, string> = { play_pause: 'play-pause', next: 'next', previous: 'previous' };
+/** Fixed playerctl output format: status, player, title, artist, album (tab separated). */
+export const PLAYERCTL_FORMAT = '{{status}}\t{{playerName}}\t{{title}}\t{{artist}}\t{{album}}';
+
+export function parsePlayerctlLine(line: string): NowPlaying | null {
+  const [status = '', player = '', title = '', artist = '', album = ''] = line.replace(/\r?\n$/, '').split('\t');
+  if (!title.trim()) return null;
+  const parsed = nowPlayingSchema.safeParse({
+    title: title.slice(0, 300),
+    artist: artist.slice(0, 300),
+    ...(album ? { album: album.slice(0, 300) } : {}),
+    app: (player.charAt(0).toUpperCase() + player.slice(1)).slice(0, 120) || 'Media player',
+    status: status === 'Playing' ? 'playing' : status === 'Paused' ? 'paused' : 'stopped',
+    art: null,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+export interface LinuxWindow {
+  windowId: string;
+  pid: number;
+  title: string;
+}
+
+/** Parses `wmctrl -lp`: "<id> <desktop> <pid> <host> <title>". Sticky (-1) windows are panels. */
+export function parseWmctrl(stdout: string): LinuxWindow[] {
+  const windows: LinuxWindow[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+\S+\s+(.*)$/i.exec(line.trim());
+    if (!match || match[2] === '-1' || match[3] === '0') continue;
+    windows.push({ windowId: match[1] ?? '', pid: Number(match[3]), title: (match[4] ?? '').slice(0, 300) });
+  }
+  return windows;
+}
+
+/** Parses `brightnessctl -m`: "device,class,current,percent%,max". */
+export function parseBrightnessctl(stdout: string): number | null {
+  const match = /,(\d{1,3})%,/.exec(stdout);
+  return match ? clampPercent(Number(match[1])) : null;
 }
 
 interface VolumeBackend {
@@ -103,6 +156,8 @@ async function readState(exec: Exec, backend: VolumeBackend): Promise<VolumeStat
 async function applyVolume(exec: Exec, backend: VolumeBackend, op: VolumeOp): Promise<VolumeState | null> {
   const before = await readState(exec, backend);
   switch (op.kind) {
+    case 'get':
+      return before;
     case 'up':
     case 'down': {
       if (!before) throw new Error('Could not read the current volume');
@@ -165,5 +220,46 @@ export function createLinuxDriver(exec: Exec, env: LinuxEnvironment, fs: LinuxFs
     },
     openUrl: async (url) => void (await exec(inv.openUrl(url))),
     battery: () => readLinuxBattery(fs),
+    probeFeatures: async () => {
+      const features: Feature[] = [];
+      const has = async (invocation: Invocation) => {
+        try {
+          return (await exec(invocation)).stdout;
+        } catch {
+          return null;
+        }
+      };
+      if ((await has(inv.playerctlVersion())) !== null) features.push('media', 'now_playing');
+      if ((await has(inv.wmctrlCheck())) !== null) features.push('apps');
+      const brightness = await has(inv.brightnessGet());
+      if (brightness !== null && parseBrightnessctl(brightness) !== null) features.push('brightness');
+      return features;
+    },
+    mediaControl: async (action) => void (await exec(inv.media(action))),
+    watchMedia: (spawn, onChange) => {
+      if (!spawn) return null;
+      const invocation = inv.mediaWatch();
+      const process = spawn(invocation.file, invocation.args, {}, (line) => onChange(parsePlayerctlLine(line)), () => onChange(null));
+      return () => process.stop();
+    },
+    listApps: async () => {
+      const windows = parseWmctrl((await exec(inv.listWindows())).stdout);
+      const apps: AppInfo[] = [];
+      const seen = new Set<number>();
+      for (const window of windows) {
+        if (seen.has(window.pid) || apps.length >= APPS_MAX) continue;
+        seen.add(window.pid);
+        const name = (await fs.readFile(`/proc/${window.pid}/comm`).catch(() => '')).trim();
+        if (name) apps.push({ pid: window.pid, name: name.slice(0, 128), title: window.title, icon: null });
+      }
+      return apps;
+    },
+    closeApp: async (target) => {
+      const windows = parseWmctrl((await exec(inv.listWindows())).stdout).filter((window) => window.pid === target.pid);
+      if (windows.length === 0) throw new Error('That app has no open window.');
+      for (const window of windows) await exec(inv.closeWindow(window.windowId));
+    },
+    getBrightness: async () => parseBrightnessctl((await exec(inv.brightnessGet())).stdout),
+    setBrightness: async (level) => parseBrightnessctl((await exec(inv.brightnessSet(level))).stdout),
   };
 }

@@ -61,6 +61,17 @@ const ui: AgentUi = {
   notify(title, body) {
     logger.info(`(simulated) notification: ${title}: ${body}`);
   },
+  findPc(seconds) {
+    logger.info(`(simulated) Find my PC: the alert would play for ${seconds} s; "Found it" is pressed after 2 s`);
+    return new Promise((resolve) => setTimeout(() => resolve('found'), 2000));
+  },
+  writeClipboard(text) {
+    logger.info(`(simulated) ${text.length} characters would be copied to the clipboard`);
+    return Promise.resolve();
+  },
+  setKeepAwake(enabled) {
+    logger.info(`(simulated) keep awake ${enabled ? 'on' : 'off'}`);
+  },
 };
 
 const platform: Platform = process.platform === 'win32' || process.platform === 'darwin' ? process.platform : 'linux';
@@ -80,6 +91,9 @@ const agent = new AgentService({
 
 async function main(): Promise<void> {
   await agent.init();
+  // A start-up and sign-in for the activity timeline, like the desktop app records them.
+  agent.recordActivity('boot', Date.now() - os.uptime() * 1000);
+  agent.recordActivity('sign_in');
   await agent.authenticate({
     mode: values.signup ? 'signup' : 'login',
     email: email ?? '',
