@@ -140,3 +140,13 @@ export function commandOutcome(command: CommandDto): string {
 export function timeOfDay(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+/** "4:05" (minutes:seconds), or "1 h 05 min" from an hour up. */
+export function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  if (total >= 3600) {
+    const hours = Math.floor(total / 3600);
+    return `${hours} h ${String(Math.floor((total % 3600) / 60)).padStart(2, '0')} min`;
+  }
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}

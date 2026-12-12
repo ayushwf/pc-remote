@@ -22,6 +22,7 @@ import { ActivityService } from './services/activity.ts';
 import { AuditService } from './services/audit.ts';
 import { AuthService } from './services/auth.ts';
 import { CommandService } from './services/commands.ts';
+import { UnlockService } from './services/unlock.ts';
 import { DeviceService } from './services/devices.ts';
 import { PairingService } from './services/pairing.ts';
 import { Hub } from './ws/hub.ts';
@@ -77,6 +78,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const tokens = new AccessTokenService(config.jwtSecret, config.accessTokenTtlSeconds, clock);
   const activity = new ActivityService(db, clock);
   const commands = new CommandService(db, clock, hub, audit, config, app.log, activity);
+  const unlock = new UnlockService(db, hub, audit);
   const devices = new DeviceService(db, clock, hub, audit, commands);
   const pairing = new PairingService(db, clock, hub, audit, devices, config);
   const auth = new AuthService(db, clock, tokens, hub, audit, config);
@@ -86,7 +88,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     db,
     hub,
     tokens,
-    services: { audit, auth, devices, pairing, commands, activity },
+    services: { audit, auth, devices, pairing, commands, activity, unlock },
   };
   app.decorate('ctx', ctx);
   app.decorateRequest('userAuth', null);
@@ -138,7 +140,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpError) {
-      return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+      return reply
+        .code(error.statusCode)
+        .send({ error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } });
     }
     const status = error.statusCode ?? 500;
     if (status === 413) {

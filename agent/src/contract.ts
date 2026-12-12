@@ -37,6 +37,10 @@ export interface AgentSnapshot {
   keepAwake: boolean;
   /** v2 features this PC offers to the phone. */
   features: string[];
+  /** v2 passcode state (the passcode itself never leaves the passcode manager). */
+  passcode: { set: boolean; required: boolean; lockedUntil: number | null };
+  /** Short code of this PC's unlock key, shown on the phone too (to compare). */
+  securityCode: string | null;
   pendingNotice: PowerAction | null;
   credentialsPersisted: boolean;
   /** One-off explanation shown on the sign-in screen (e.g. "this PC was unpaired"). */
@@ -87,6 +91,10 @@ export interface PcRemoteApi {
   rename(name: string): Promise<IpcResult>;
   setPaused(paused: boolean): Promise<IpcResult>;
   setKeepAwake(enabled: boolean): Promise<IpcResult>;
+  /** Sets the first passcode, or changes it (then `current` is needed). */
+  setPasscode(passcode: string, current?: string): Promise<IpcResult>;
+  /** "Forgot passcode": sets a new one without the old one (asks for confirmation first). */
+  resetPasscode(passcode: string): Promise<IpcResult>;
   setAutoStart(enabled: boolean): Promise<IpcResult>;
   setTheme(theme: UiTheme): Promise<IpcResult>;
   setServerUrl(url: string): Promise<IpcResult<string>>;

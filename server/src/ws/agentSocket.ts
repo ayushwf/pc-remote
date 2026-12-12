@@ -6,7 +6,9 @@
 import {
   type AgentToServerMessage,
   agentToServerMessageSchema,
+  type Feature,
   parseMessage,
+  type PasscodeState,
   PROTOCOL_VERSION,
   type ScheduledState,
   WS_AUTH_TIMEOUT_MS,
@@ -19,6 +21,14 @@ import { parseStoredStats } from '../services/dto.ts';
 import type { AgentConnection } from './hub.ts';
 import { startKeepAlive } from './keepalive.ts';
 import { rawDataToText } from './rawData.ts';
+
+interface StateChanges {
+  features?: Feature[];
+  keepAwake?: boolean;
+  scheduled?: ScheduledState | null;
+  passcode?: PasscodeState;
+  unlockKey?: string | null;
+}
 
 export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: FastifyBaseLogger): void {
   const { hub, services, config, clock } = ctx;
@@ -53,6 +63,8 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
       keepAwake: message.keepAwake ?? false,
       scheduled: message.scheduled ?? null,
       nowPlaying: null,
+      passcode: protocol >= 2 ? message.passcode : undefined,
+      unlockKey: protocol >= 2 ? message.unlockKey : undefined,
     };
     const previous = hub.addAgent(conn);
     if (previous && previous.socket !== socket) {
@@ -75,6 +87,8 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         features: conn.features,
         keepAwake: conn.keepAwake,
         scheduled: conn.scheduled,
+        ...(conn.passcode ? { passcode: conn.passcode } : {}),
+        ...(conn.unlockKey !== undefined ? { unlockKey: conn.unlockKey } : {}),
       });
     }
     await services.devices.publishStatus(device.id, device.userId);
@@ -119,6 +133,10 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         await hub.sendToAgent(conn.deviceId, { type: 'activity_ack', ids });
         return;
       }
+      case 'unlock_result':
+        if (conn.protocol < 2) return;
+        services.unlock.handleResult(conn.deviceId, message);
+        return;
     }
   }
 
@@ -126,9 +144,9 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
   function applyStateChanges(
     current: NonNullable<typeof conn>,
     message: Extract<AgentToServerMessage, { type: 'heartbeat' }>,
-  ): { features?: typeof current.features; keepAwake?: boolean; scheduled?: ScheduledState | null } | null {
+  ): StateChanges | null {
     if (current.protocol < 2) return null;
-    const changed: { features?: typeof current.features; keepAwake?: boolean; scheduled?: ScheduledState | null } = {};
+    const changed: StateChanges = {};
     if (message.features && message.features.join(',') !== current.features.join(',')) {
       current.features = message.features;
       changed.features = message.features;
@@ -140,6 +158,14 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
     if (message.scheduled !== undefined && JSON.stringify(message.scheduled) !== JSON.stringify(current.scheduled)) {
       current.scheduled = message.scheduled;
       changed.scheduled = message.scheduled;
+    }
+    if (message.passcode !== undefined && JSON.stringify(message.passcode) !== JSON.stringify(current.passcode)) {
+      current.passcode = message.passcode;
+      changed.passcode = message.passcode;
+    }
+    if (message.unlockKey !== undefined && message.unlockKey !== current.unlockKey) {
+      current.unlockKey = message.unlockKey;
+      changed.unlockKey = message.unlockKey;
     }
     return Object.keys(changed).length > 0 ? changed : null;
   }
@@ -173,6 +199,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
     const current = conn;
     if (current && hub.removeAgent(current)) {
       log.info({ deviceId: current.deviceId }, 'agent disconnected');
+      services.unlock.failDevice(current.deviceId);
       if (current.nowPlaying) services.devices.publishMedia(current.deviceId, current.userId, null);
       void services.devices
         .markSeen(current.deviceId, { force: true })

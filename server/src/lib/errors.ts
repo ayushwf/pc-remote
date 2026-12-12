@@ -1,13 +1,19 @@
 import type { ApiErrorCode } from '@pc-remote/shared';
-import { firstIssueMessage } from '@pc-remote/shared';
+import { firstIssueMessage, PASSCODE_NOT_SET_MESSAGE, UNLOCK_REQUIRED_MESSAGE } from '@pc-remote/shared';
 import type { z } from 'zod';
 
 /** An error that maps directly to an HTTP response `{ error: { code, message } }`. */
+export interface HttpErrorDetails {
+  attemptsLeft?: number;
+  lockedUntil?: string;
+}
+
 export class HttpError extends Error {
   constructor(
     public readonly statusCode: number,
     public readonly code: ApiErrorCode,
     message: string,
+    public readonly details?: HttpErrorDetails,
   ) {
     super(message);
     this.name = 'HttpError';
@@ -22,6 +28,9 @@ export const notFound = (message = 'Not found') => new HttpError(404, 'not_found
 export const conflict = (message: string) => new HttpError(409, 'conflict', message);
 export const invalidCode = () => new HttpError(400, 'invalid_code', 'Invalid or expired pairing code');
 export const notSupported = (message: string) => new HttpError(409, 'not_supported', message);
+export const unlockRequired = () => new HttpError(403, 'unlock_required', UNLOCK_REQUIRED_MESSAGE);
+export const passcodeNotSet = () => new HttpError(409, 'passcode_not_set', PASSCODE_NOT_SET_MESSAGE);
+export const pcOffline = () => new HttpError(409, 'pc_offline', 'The PC is offline. It must be online to check the passcode.');
 
 /** Parses `input` with a zod schema or throws a 400 validation error. */
 export function parseOrThrow<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {

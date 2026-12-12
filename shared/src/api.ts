@@ -8,6 +8,7 @@ import {
 } from './commands.ts';
 import { PASSWORD_MAX_LENGTH } from './constants.ts';
 import { activityTypeSchema, featureListSchema, nowPlayingSchema, scheduleActionSchema } from './features.ts';
+import { sealedSchema } from './passcode.ts';
 import {
   deviceNameSchema,
   emailSchema,
@@ -48,6 +49,14 @@ export type AuthResponse = z.infer<typeof authResponseSchema>;
 
 // ----- Devices ------------------------------------------------------------
 
+/** The passcode state of a PC as the phone sees it (lockedUntil as an ISO time). */
+export const devicePasscodeSchema = z.object({
+  set: z.boolean(),
+  required: z.boolean(),
+  lockedUntil: z.string().nullable(),
+});
+export type DevicePasscode = z.infer<typeof devicePasscodeSchema>;
+
 export const deviceDtoSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -70,6 +79,10 @@ export const deviceDtoSchema = z.object({
   scheduled: z.object({ action: scheduleActionSchema, at: z.string() }).nullable().default(null),
   /** What is playing on the PC right now (only while it is online). */
   nowPlaying: nowPlayingSchema.nullable().default(null),
+  /** Passcode state reported by the PC (null: the PC has not reported one, e.g. v1). */
+  passcode: devicePasscodeSchema.nullable().default(null),
+  /** The PC's public key for end-to-end encrypted unlock requests. */
+  unlockKey: z.string().nullable().default(null),
 });
 export type DeviceDto = z.infer<typeof deviceDtoSchema>;
 
@@ -195,6 +208,13 @@ export const API_ERROR_CODES = [
   'payload_too_large',
   'not_supported',
   'internal_error',
+  // v2 passcode
+  'unlock_required',
+  'wrong_passcode',
+  'passcode_locked',
+  'passcode_not_set',
+  'pc_offline',
+  'pc_timeout',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
@@ -202,6 +222,13 @@ export const apiErrorSchema = z.object({
   error: z.object({
     code: z.string(),
     message: z.string(),
+    /** v2: extra facts for some errors (e.g. wrong passcode: attempts left). */
+    details: z
+      .object({
+        attemptsLeft: z.number().int().nonnegative().optional(),
+        lockedUntil: z.string().optional(),
+      })
+      .optional(),
   }),
 });
 export type ApiErrorBody = z.infer<typeof apiErrorSchema>;
@@ -223,3 +250,12 @@ export function extractPairingCode(text: string): string | null {
   const match = /[#?&]code=(\d{6})(?!\d)/.exec(trimmed);
   return match?.[1] ?? null;
 }
+
+// ----- Passcode unlock (v2) ---------------------------------------------------------------
+
+/** Body of POST /api/devices/:id/commands: the command, plus the unlock token for a PC with a passcode. */
+export const sendCommandBodySchema = z.object({ unlockToken: z.string().max(64).optional() });
+
+/** Answer to POST /api/devices/:id/unlock: the PC's grant, sealed for the phone. */
+export const unlockResponseSchema = z.object({ sealed: sealedSchema });
+export type UnlockResponse = z.infer<typeof unlockResponseSchema>;

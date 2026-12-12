@@ -21,6 +21,8 @@ export interface IpcDeps {
   setTheme: (theme: 'dark' | 'light') => void;
   setServerUrl: (url: string) => string;
   openLogs: () => void;
+  /** Native confirmation before "Forgot passcode" replaces the passcode. */
+  confirmPasscodeReset: () => Promise<boolean>;
 }
 
 const none = z.undefined();
@@ -97,6 +99,17 @@ export function registerIpc(deps: IpcDeps): void {
   });
   handle('agent:set-keep-awake', z.boolean(), (enabled) => {
     service.setKeepAwake(enabled);
+    return null;
+  });
+  // Passcode: only this PC's own window can set or reset it (never the phone or the server).
+  const passcodeInput = z.string().max(16);
+  handle('agent:set-passcode', z.object({ passcode: passcodeInput, current: passcodeInput.optional() }), async (input) => {
+    await service.setPasscode(input.passcode, input.current);
+    return null;
+  });
+  handle('agent:reset-passcode', passcodeInput, async (passcode) => {
+    if (!(await deps.confirmPasscodeReset())) throw new Error('Cancelled.');
+    await service.resetPasscode(passcode);
     return null;
   });
   handle('agent:set-auto-start', z.boolean(), (enabled) => {

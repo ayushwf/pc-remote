@@ -12,6 +12,7 @@ import {
   type ShutdownDelaySeconds,
   type SystemStats,
   type SystemStatus,
+  UNLOCK_REQUIRED_MESSAGE,
   VOLUME_STEP_DEFAULT,
 } from '@pc-remote/shared';
 import {
@@ -19,6 +20,7 @@ import {
   Camera,
   CircleCheck,
   Coffee,
+  KeyRound,
   CircleExclamationPoint,
   CircleX,
   Clock,
@@ -43,6 +45,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { ApiError } from '../api/client.ts';
 import {
   CommandStatusBadge,
   EmptyState,
@@ -82,6 +85,7 @@ import {
   ScheduledBanner,
   ScheduleForm,
 } from './deviceFeatures.tsx';
+import { lockStateOf, PasscodeGate, PasscodeSetupNeeded, UnlockedChip } from './passcode.tsx';
 
 const NO_COMMANDS: CommandDto[] = [];
 const HISTORY_SIZE = 20;
@@ -272,6 +276,14 @@ function DeviceHero({ device, now, disabled, send }: { device: DeviceDto; now: n
         <p className="notice info">
           <Info size={16} aria-hidden="true" />
           <span>Dry-run mode: this PC logs what it would do instead of doing it (development build).</span>
+        </p>
+      ) : null}
+      {device.features.includes('passcode') && device.passcode && !device.passcode.set && !device.passcode.required ? (
+        <p className="notice info">
+          <KeyRound size={16} aria-hidden="true" />
+          <span>
+            Tip: set a passcode in PC Remote on this PC. Then a stolen phone or password alone is not enough to control it.
+          </span>
         </p>
       ) : null}
       {device.online && isOldAgent(device) ? (
@@ -757,6 +769,15 @@ function DeviceControl({ device }: { device: DeviceDto }) {
   const [toastOpen, setToastOpen] = useState(false);
   const [shotId, setShotId] = useState<string | null>(null);
   const hasActive = commands.some((command) => !isFinalStatus(command.status));
+  const unlock = useStore((s) => s.unlocks[deviceId]);
+  const lockState = lockStateOf(device, unlock, now);
+
+  // The unlock ends after 5 minutes: show the keypad again right then.
+  useEffect(() => {
+    if (!unlock) return;
+    const timer = window.setTimeout(() => store.clearUnlock(deviceId), Math.max(0, unlock.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [unlock, store, deviceId]);
 
   // Load the history when the page opens and again whenever the live socket (re)connects,
   // so that nothing that happened while disconnected is missed.
@@ -795,13 +816,14 @@ function DeviceControl({ device }: { device: DeviceDto }) {
       setSendError(null);
       setToastOpen(true);
       try {
-        const command = await api.sendCommand(deviceId, request);
+        const command = await api.sendCommand(deviceId, request, store.getState().unlocks[deviceId]?.token);
         store.upsertCommand(command);
         setLastSentId(command.id);
         if (request.type === 'screenshot') setShotId(command.id);
         return true;
       } catch (err) {
         haptics.error();
+        if (err instanceof ApiError && err.code === 'unlock_required') store.clearUnlock(deviceId);
         setSendError(errorText(err));
         return false;
       } finally {
@@ -813,6 +835,11 @@ function DeviceControl({ device }: { device: DeviceDto }) {
 
   const latestStatus = useMemo(() => latestStatusOf(commands), [commands]);
   const lastSent = lastSentId ? (commands.find((c) => c.id === lastSentId) ?? null) : null;
+  // The PC refused the token (e.g. PC Remote restarted there): ask for the passcode again.
+  const refusedByPc = lastSent?.status === 'failed' && lastSent.error === UNLOCK_REQUIRED_MESSAGE;
+  useEffect(() => {
+    if (refusedByPc) store.clearUnlock(deviceId);
+  }, [refusedByPc, store, deviceId]);
   const shot = shotId ? (commands.find((c) => c.id === shotId) ?? null) : null;
   const paused = device.online && device.paused;
   const disabled = sending || paused;
@@ -835,6 +862,7 @@ function DeviceControl({ device }: { device: DeviceDto }) {
         back="/"
         actions={
           <>
+            {lockState === 'unlocked' && unlock ? <UnlockedChip deviceId={deviceId} expiresAt={unlock.expiresAt} /> : null}
             <LiveIndicator live={live} />
             <Link to={`/devices/${deviceId}/settings`} className="icon-btn" aria-label="PC settings" data-haptic>
               <Settings size={20} aria-hidden="true" />
@@ -843,40 +871,46 @@ function DeviceControl({ device }: { device: DeviceDto }) {
         }
       />
       <main className="page device-page with-toast">
-        <DeviceHero device={device} now={now} disabled={disabled} send={send} />
-        <PowerSection device={device} disabled={disabled} send={send} />
+        <DeviceHero device={device} now={now} disabled={disabled || lockState === 'locked'} send={send} />
+        {lockState === 'locked' ? <PasscodeGate device={device} /> : null}
+        {lockState === 'setup_needed' ? <PasscodeSetupNeeded device={device} /> : null}
+        {lockState === 'none' || lockState === 'unlocked' ? (
+          <>
+            <PowerSection device={device} disabled={disabled} send={send} />
 
-        <MediaSection device={device} disabled={disabled} send={send} commands={commands} />
+            <MediaSection device={device} disabled={disabled} send={send} commands={commands} />
 
-        <Section icon={<AppWindow size={18} />} title="Apps">
-          <OpenApps device={device} disabled={disabled} send={send} commands={commands} />
-          <UrlForm disabled={disabled} send={send} />
-        </Section>
+            <Section icon={<AppWindow size={18} />} title="Apps">
+              <OpenApps device={device} disabled={disabled} send={send} commands={commands} />
+              <UrlForm disabled={disabled} send={send} />
+            </Section>
 
-        <Section icon={<Wrench size={18} />} title="Tools">
-          <div className="tile-grid">
-            <FindPcTile device={device} disabled={disabled} send={send} />
-            <Tile
-              icon={<Camera size={24} aria-hidden="true" />}
-              label="Screenshot"
-              disabled={disabled}
-              onClick={() => void send({ type: 'screenshot', params: {} })}
-            />
-            <Tile
-              icon={<RefreshCw size={24} aria-hidden="true" />}
-              label="Status"
-              ariaLabel="System status"
-              disabled={disabled}
-              onClick={() => void send({ type: 'system_status', params: {} })}
-            />
-          </div>
-          {shot ? <ScreenshotView key={shot.id} command={shot} /> : null}
-          <KeepAwakeSwitch device={device} disabled={disabled} send={send} />
-          <Brightness device={device} disabled={disabled} send={send} commands={commands} />
-          <ClipboardForm device={device} disabled={disabled} send={send} />
-          <MessageForm disabled={disabled} send={send} />
-          {latestStatus ? <SystemDetails status={latestStatus.status} at={latestStatus.at} /> : null}
-        </Section>
+            <Section icon={<Wrench size={18} />} title="Tools">
+              <div className="tile-grid">
+                <FindPcTile device={device} disabled={disabled} send={send} />
+                <Tile
+                  icon={<Camera size={24} aria-hidden="true" />}
+                  label="Screenshot"
+                  disabled={disabled}
+                  onClick={() => void send({ type: 'screenshot', params: {} })}
+                />
+                <Tile
+                  icon={<RefreshCw size={24} aria-hidden="true" />}
+                  label="Status"
+                  ariaLabel="System status"
+                  disabled={disabled}
+                  onClick={() => void send({ type: 'system_status', params: {} })}
+                />
+              </div>
+              {shot ? <ScreenshotView key={shot.id} command={shot} /> : null}
+              <KeepAwakeSwitch device={device} disabled={disabled} send={send} />
+              <Brightness device={device} disabled={disabled} send={send} commands={commands} />
+              <ClipboardForm device={device} disabled={disabled} send={send} />
+              <MessageForm disabled={disabled} send={send} />
+              {latestStatus ? <SystemDetails status={latestStatus.status} at={latestStatus.at} /> : null}
+            </Section>
+          </>
+        ) : null}
 
         <Section icon={<ShieldCheck size={18} />} title="Security">
           <ActivityTimeline device={device} />

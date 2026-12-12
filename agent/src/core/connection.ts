@@ -19,6 +19,7 @@ import type { Logger } from './types.ts';
 export type { ConnectionState } from '../contract.ts';
 
 export type CommandMessage = Extract<ServerToAgentMessage, { type: 'command' }>;
+export type UnlockMessage = Extract<ServerToAgentMessage, { type: 'unlock' }>;
 
 /** Decodes a text frame (RawData may be a Buffer, an ArrayBuffer or a list of fragments). */
 export function rawDataToText(data: WebSocket.RawData): string {
@@ -43,6 +44,8 @@ export interface AgentConnectionOptions {
   onAuthenticated?: (info: { deviceId: string; name: string; paired: boolean; protocol: number }) => void;
   /** v2: the server stored these activity events. */
   onActivityAck?: (ids: string[]) => void;
+  /** v2: an end-to-end encrypted unlock request from a phone. */
+  onUnlock?: (message: UnlockMessage) => void;
   onPaired?: (name: string) => void;
   onRenamed?: (name: string) => void;
   backoff?: BackoffOptions;
@@ -212,6 +215,9 @@ export class AgentConnection {
         return;
       case 'activity_ack':
         this.options.onActivityAck?.(message.ids);
+        return;
+      case 'unlock':
+        this.options.onUnlock?.(message);
         return;
     }
   }

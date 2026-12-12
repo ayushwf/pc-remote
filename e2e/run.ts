@@ -40,17 +40,25 @@ import {
   deviceResponseSchema,
   FEATURES,
   isFinalStatus,
+  openUnlockReply,
   parseMessage,
   type Platform,
   REFRESH_COOKIE_NAME,
+  sealUnlockRequest,
   type ServerToClientMessage,
   serverToClientMessageSchema,
+  UNLOCK_REQUIRED_MESSAGE,
+  unlockGrantSchema,
+  unlockKeyFingerprint,
+  unlockResponseSchema,
 } from '@pc-remote/shared';
 import WebSocket from 'ws';
 import type { z } from 'zod';
 import type { PowerAction } from '../agent/src/contract.ts';
 import { AgentService, type AgentSnapshot } from '../agent/src/core/agentService.ts';
 import { MemoryCredentialStore } from '../agent/src/core/credentials.ts';
+import { MemoryPasscodeStore } from '../agent/src/core/passcode.ts';
+import { MemoryStateStore } from '../agent/src/core/stateStore.ts';
 import { createLogger, type LogEntry } from '../agent/src/core/logger.ts';
 import type { AgentUi, ProcessRunner, ScreenCapture } from '../agent/src/core/types.ts';
 
@@ -190,7 +198,7 @@ function startServer(env: Record<string, string>): ServerHandle {
   });
   const collect = (chunk: Buffer) => {
     output.push(...chunk.toString('utf8').split(/\r?\n/).filter(Boolean));
-    if (output.length > 300) output.splice(0, output.length - 300);
+    if (output.length > 50_000) output.splice(0, output.length - 50_000);
   };
   child.stdout?.on('data', collect);
   child.stderr?.on('data', collect);
@@ -280,8 +288,12 @@ class Phone {
     };
   }
 
+  /** From unlocking a PC with its passcode; sent with every command. */
+  unlockToken: string | null = null;
+
   async send(deviceId: string, type: string, params: Record<string, unknown> = {}): Promise<ApiResult<{ command: CommandDto }>> {
-    return this.call('POST', `/api/devices/${deviceId}/commands`, { type, params }, commandResponseSchema);
+    const body = this.unlockToken ? { type, params, unlockToken: this.unlockToken } : { type, params };
+    return this.call('POST', `/api/devices/${deviceId}/commands`, body, commandResponseSchema);
   }
 }
 
@@ -413,6 +425,9 @@ class RecordingUi implements AgentUi {
 
 interface SimulatedPc {
   credentials: MemoryCredentialStore;
+  /** Kept across restarts of the simulated PC, like the real app's files. */
+  passcodeStore: MemoryPasscodeStore;
+  stateStore: MemoryStateStore;
   ui: RecordingUi;
   logs: LogEntry[];
   /** Every process the agent asked to start (none is ever started). */
@@ -433,6 +448,8 @@ function createAgent(pc: SimulatedPc, serverUrl: string): AgentService {
     dryRunNote: 'End-to-end test',
     serverUrl,
     credentials: pc.credentials,
+    passcodeStore: pc.passcodeStore,
+    stateStore: pc.stateStore,
     ui: pc.ui,
     logger: createLogger([(entry) => pc.logs.push(entry)], 'debug'),
     runner,
@@ -480,7 +497,14 @@ async function run(): Promise<void> {
   let server: ServerHandle | null = null;
   const agents: AgentService[] = [];
   const sockets: LiveSocket[] = [];
-  const pc: SimulatedPc = { credentials: new MemoryCredentialStore(), ui: new RecordingUi(), logs: [], spawnRequests: [] };
+  const pc: SimulatedPc = {
+    credentials: new MemoryCredentialStore(),
+    passcodeStore: new MemoryPasscodeStore(),
+    stateStore: new MemoryStateStore(),
+    ui: new RecordingUi(),
+    logs: [],
+    spawnRequests: [],
+  };
   const startAgent = async () => {
     const agent = createAgent(pc, baseUrl);
     agents.push(agent);
@@ -502,7 +526,8 @@ async function run(): Promise<void> {
       PUBLIC_WEB_URL: WEB_ORIGIN,
       SERVE_WEB: serveWeb ? 'true' : 'false',
       WEB_DIST_DIR: webDist,
-      LOG_LEVEL: 'warn',
+      // Everything the server logs is kept, so the passcode check below can search all of it.
+      LOG_LEVEL: 'debug',
       LOG_PRETTY: 'false',
       COMMAND_TTL_SECONDS: String(COMMAND_TTL_SECONDS),
       HEARTBEAT_INTERVAL_MS: '5000',
@@ -615,6 +640,65 @@ async function run(): Promise<void> {
       assert(device, 'no device listed');
       assertEqual([device.online, device.dryRun, device.paused], [true, true, false], 'online/dryRun/paused');
       return `${device.name}, ${device.platform}`;
+    });
+
+    section('Passcode (v2): required for a newly paired PC, kept and checked only on the PC');
+    // Distinctive digit sequences, so the "never on the server" search cannot match by chance.
+    const PIN = '48291573';
+    const NEW_PIN = '13579024';
+    const WRONG_PIN = '90817263';
+    const OTHER_WRONG_PIN = '73625140';
+    let unlockKey = '';
+    const unlock = async (phone: Phone, pin: string) => {
+      const { request, channel } = await sealUnlockRequest(unlockKey, deviceId, { pin, ts: Date.now() });
+      const res = await phone.call('POST', `/api/devices/${deviceId}/unlock`, request, unlockResponseSchema);
+      const grant = res.data ? unlockGrantSchema.parse(await openUnlockReply(channel, res.data.sealed)) : null;
+      return { res, grant };
+    };
+    const lockWith = async (phone: Phone, token: string) => {
+      const sent = await phone.call('POST', `/api/devices/${deviceId}/commands`, { type: 'lock', params: {}, unlockToken: token }, commandResponseSchema);
+      return sent;
+    };
+    await check('a newly paired PC refuses commands until a passcode is set on it', async () => {
+      let required = false;
+      for (let i = 0; i < 30 && !required; i += 1) {
+        const device = (await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema)).data?.devices[0];
+        required = device?.passcode?.required === true;
+        if (!required) await delay(100);
+      }
+      assert(required, 'the PC did not report that a passcode is required');
+      const refused = await alice.send(deviceId, 'lock');
+      assertEqual([refused.status, refused.errorCode], [409, 'passcode_not_set'], 'lock before a passcode is set');
+      return undefined;
+    });
+    await check('the passcode is set on the PC; the phone sees only "set" and the PC key', async () => {
+      await agent.setPasscode(PIN);
+      for (let i = 0; i < 30 && !unlockKey; i += 1) {
+        const device = (await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema)).data?.devices[0];
+        if (device?.passcode?.set) unlockKey = device.unlockKey ?? '';
+        else await delay(100);
+      }
+      assert(unlockKey, 'the phone never saw the passcode as set');
+      return `security code ${await unlockKeyFingerprint(unlockKey)}`;
+    });
+    await check('commands are refused until the phone unlocks', async () => {
+      const refused = await alice.send(deviceId, 'lock');
+      assertEqual([refused.status, refused.errorCode], [403, 'unlock_required'], 'lock without unlocking');
+      return undefined;
+    });
+    await check('a wrong passcode is rejected, and the PC shows a notification', async () => {
+      const { res } = await unlock(alice, WRONG_PIN);
+      assertEqual([res.status, res.errorCode], [403, 'wrong_passcode'], 'wrong passcode');
+      assert(pc.ui.notifications.some((n) => n.startsWith('Wrong passcode')), 'no notification on the PC');
+      return undefined;
+    });
+    await check('the right passcode unlocks for 5 minutes; every command from now on carries the token', async () => {
+      const { res, grant } = await unlock(alice, PIN);
+      assertEqual(res.status, 200, 'unlock');
+      assert(grant, 'no grant');
+      assertEqual(grant.expiresIn, 300_000, 'validity');
+      alice.unlockToken = grant.token;
+      return undefined;
     });
 
     section('Every command type, phone -> server -> PC -> phone (dry run)');
@@ -847,7 +931,7 @@ async function run(): Promise<void> {
     await check('the PC reports its features; the phone sees them', async () => {
       const list = await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema);
       const features = list.data?.devices[0]?.features ?? [];
-      const expected = FEATURES.filter((f) => f !== 'passcode' && f !== 'browser_tabs');
+      const expected = FEATURES.filter((f) => f !== 'browser_tabs');
       assertEqual([...features].sort(), [...expected].sort(), 'features');
       return features.join(', ');
     });
@@ -867,7 +951,9 @@ async function run(): Promise<void> {
         const timeline = await alice.call('GET', `/api/devices/${deviceId}/activity`, undefined, activityListResponseSchema);
         types = (timeline.data?.events ?? []).map((e) => e.type);
       }
-      assertEqual(types.slice(0, 2), ['unlock', 'lock'], 'newest events first');
+      const lock = types.indexOf('lock');
+      const unlocked = types.indexOf('unlock');
+      assert(lock >= 0 && unlocked >= 0 && unlocked < lock, `expected unlock before lock (newest first), got ${types.join(', ')}`);
       assertEqual(agent.snapshot().connection, 'online', 'agent connection');
       return types.join(', ');
     });
@@ -988,6 +1074,72 @@ async function run(): Promise<void> {
       const after = await alice.call('GET', `/api/commands/${expiredId}`, undefined, commandResponseSchema);
       assertEqual(after.data?.command.status, 'expired', 'status');
       return 'still expired, never delivered';
+    });
+
+    section('Passcode (v2): tokens, lockout, reset, and what the server sees');
+    const token = alice.unlockToken ?? '';
+    await check('the unlock token still works for this phone session', async () => {
+      const sent = await lockWith(alice, token);
+      assertEqual(sent.status, 202, 'lock with the token');
+      assertEqual((await aliceLive.final(sent.data?.command.id ?? '')).status, 'succeeded', 'result');
+      return undefined;
+    });
+    await check("the token does not work from alice's other session (it is bound to the phone session)", async () => {
+      const login = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-pc-remote-client': 'web' },
+        body: JSON.stringify({ email: 'alice@e2e.test', password: PASSWORD }),
+      });
+      const tablet = new Phone('alice-tablet', baseUrl);
+      tablet.accessToken = authResponseSchema.parse(await login.json()).accessToken;
+      const sent = await lockWith(tablet, token);
+      assertEqual(sent.status, 202, 'accepted by the server (it cannot tell)');
+      const final = await aliceLive.final(sent.data?.command.id ?? '');
+      assertEqual([final.status, final.error], ['failed', UNLOCK_REQUIRED_MESSAGE], 'refused by the PC');
+      return 'refused by the PC';
+    });
+    await check("bob can neither use alice's token nor try her passcode", async () => {
+      assertEqual((await lockWith(bob, token)).status, 404, 'bob sending with the token');
+      assertEqual((await unlock(bob, PIN)).res.status, 404, 'bob unlocking');
+      return undefined;
+    });
+    await check('5 wrong passcodes lock passcode entry; then even the right one is refused', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 5; i += 1) statuses.push((await unlock(alice, OTHER_WRONG_PIN)).res.status);
+      assertEqual(statuses, [403, 403, 403, 403, 423], 'statuses');
+      const { res } = await unlock(alice, PIN);
+      assertEqual([res.status, res.errorCode], [423, 'passcode_locked'], 'right passcode while locked');
+      assert(pc.ui.notifications.some((n) => n.startsWith('Passcode entry locked')), 'no lockout notification');
+      return 'locked for 5 minutes';
+    });
+    await check('"Forgot passcode" on the PC sets a new one, ends the lockout and revokes old tokens', async () => {
+      await agent.resetPasscode(NEW_PIN);
+      const { res, grant } = await unlock(alice, NEW_PIN);
+      assertEqual(res.status, 200, 'unlock with the new passcode');
+      assert(grant, 'no grant');
+      const old = await lockWith(alice, token);
+      assertEqual((await aliceLive.final(old.data?.command.id ?? '')).error, UNLOCK_REQUIRED_MESSAGE, 'old token');
+      return undefined;
+    });
+    await check('the server never saw the passcode: not in its database, logs or traffic', async () => {
+      const tables = await queryDatabase(databaseUrl, ['SELECT * FROM "Device"', 'SELECT * FROM "AuditLog"', 'SELECT * FROM "Command"']);
+      const everything = `${JSON.stringify(tables)}\n${server?.output.join('\n') ?? ''}`;
+      for (const pin of [PIN, NEW_PIN, WRONG_PIN, OTHER_WRONG_PIN]) {
+        const at = everything.indexOf(pin);
+        assert(at < 0, `found a passcode (${pin}) on the server: ...${everything.slice(Math.max(0, at - 120), at + 40)}...`);
+      }
+      assert(!everything.includes('$argon2id$'), 'a passcode hash reached the server');
+      return `${tables.flat().length} rows and ${server?.output.length ?? 0} log lines checked`;
+    });
+    await check('the timeline shows the wrong attempts, the lockout and the reset', async () => {
+      let types: string[] = [];
+      for (let i = 0; i < 30 && !types.includes('passcode_reset'); i += 1) {
+        await delay(100);
+        const timeline = await alice.call('GET', `/api/devices/${deviceId}/activity`, undefined, activityListResponseSchema);
+        types = (timeline.data?.events ?? []).map((e) => e.type);
+      }
+      for (const type of ['passcode_changed', 'passcode_failed', 'passcode_locked', 'passcode_reset']) assert(types.includes(type), `no ${type}`);
+      return `${types.filter((t) => t.startsWith('passcode')).length} passcode events`;
     });
 
     section('Rename, unpair and sessions');

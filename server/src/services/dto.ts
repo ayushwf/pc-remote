@@ -9,11 +9,14 @@ import {
   type DeviceDto,
   type Feature,
   featureListSchema,
+  type PasscodeState,
+  passcodeStateSchema,
   platformSchema,
   type ScheduledState,
   scheduledStateSchema,
   type SystemStats,
   systemStatsSchema,
+  unlockKeySchema,
   type UserDto,
 } from '@pc-remote/shared';
 import { z } from 'zod';
@@ -45,6 +48,9 @@ export function parseStoredStats(value: string | null): SystemStats | null {
 export const storedStateSchema = z.object({
   keepAwake: z.boolean().default(false),
   scheduled: scheduledStateSchema.nullable().default(null),
+  /** Passcode state as reported by the PC: never the passcode or its hash. */
+  passcode: passcodeStateSchema.nullable().default(null),
+  unlockKey: unlockKeySchema.nullable().default(null),
 });
 export type StoredState = z.infer<typeof storedStateSchema>;
 
@@ -53,7 +59,13 @@ export function parseStoredFeatures(value: string | null): Feature[] {
 }
 
 export function parseStoredState(value: string | null): StoredState {
-  return parseJsonColumn(storedStateSchema, value) ?? { keepAwake: false, scheduled: null };
+  return parseJsonColumn(storedStateSchema, value) ?? { keepAwake: false, scheduled: null, passcode: null, unlockKey: null };
+}
+
+export function passcodeDto(passcode: PasscodeState | null): DeviceDto['passcode'] {
+  return passcode
+    ? { set: passcode.set, required: passcode.required, lockedUntil: passcode.lockedUntil === null ? null : new Date(passcode.lockedUntil).toISOString() }
+    : null;
 }
 
 function scheduledDto(scheduled: ScheduledState | null): DeviceDto['scheduled'] {
@@ -80,6 +92,8 @@ export function toDeviceDto(device: Device, live: LiveStatus, now: Date): Device
     keepAwake: live.keepAwake ?? stored.keepAwake,
     scheduled: scheduledDto(live.scheduled === undefined ? stored.scheduled : live.scheduled),
     nowPlaying: live.nowPlaying,
+    passcode: passcodeDto(live.passcode === undefined ? stored.passcode : live.passcode),
+    unlockKey: live.unlockKey === undefined ? stored.unlockKey : live.unlockKey,
   };
 }
 

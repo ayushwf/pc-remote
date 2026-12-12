@@ -1,5 +1,5 @@
 /** Main window: sign in, name the PC, pair with the phone, then status and settings. */
-import { Activity, Check, Laptop, PencilLine, RefreshCw, SlidersHorizontal, Smartphone, X } from 'lucide';
+import { Activity, Check, KeyRound, Laptop, PencilLine, RefreshCw, ShieldCheck, SlidersHorizontal, Smartphone, X } from 'lucide';
 import type { AgentSnapshot, IpcResult, PairingInfo, UiSettings } from '../contract.ts';
 import { applyTheme, brandMark, byId, formatCountdown, formatTime, h, icon, type Theme } from './dom.ts';
 
@@ -433,6 +433,169 @@ function pairedScreen(s: AgentSnapshot): Screen {
   return { key: 'paired', el, update: () => undefined };
 }
 
+// ----- passcode ----------------------------------------------------------------------
+
+type PasscodeMode = 'set' | 'change' | 'reset';
+
+const PASSCODE_PATTERN = /^\d{4,8}$/;
+
+function passcodeField(label: string, autocomplete: string): { el: HTMLElement; input: HTMLInputElement } {
+  const input = h('input', {
+    attrs: {
+      type: 'password',
+      inputmode: 'numeric',
+      pattern: '[0-9]*',
+      maxlength: '8',
+      autocomplete,
+      spellcheck: 'false',
+      'aria-label': label,
+    },
+  });
+  // Digits only, as typed.
+  input.addEventListener('input', () => {
+    const digits = input.value.replace(/\D/g, '').slice(0, 8);
+    if (digits !== input.value) input.value = digits;
+  });
+  return { el: h('label', { class: 'field' }, h('span', { text: label }), input), input };
+}
+
+/** Set, change or reset the passcode. Only ever shown in this window, on the PC itself. */
+function passcodeForm(mode: PasscodeMode, onDone: () => void, onCancel?: () => void): HTMLElement {
+  const error = errorBox();
+  const current = passcodeField('Current passcode', 'current-password');
+  const next = passcodeField(mode === 'change' ? 'New passcode' : 'Passcode (4 to 8 digits)', 'new-password');
+  const repeat = passcodeField('Repeat it', 'new-password');
+  const submit = h('button', {
+    class: 'btn primary',
+    text: { set: 'Set passcode', change: 'Change passcode', reset: 'Reset passcode' }[mode],
+    attrs: { type: 'submit' },
+  });
+  const form = h(
+    'form',
+    {
+      class: 'stack passcode-form',
+      attrs: { novalidate: true },
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          if (mode === 'change' && !PASSCODE_PATTERN.test(current.input.value)) {
+            error.show('Enter your current passcode.');
+            return;
+          }
+          if (!PASSCODE_PATTERN.test(next.input.value)) {
+            error.show('Use 4 to 8 digits.');
+            return;
+          }
+          if (next.input.value !== repeat.input.value) {
+            error.show('The two passcodes are not the same.');
+            return;
+          }
+          error.show(null);
+          const action =
+            mode === 'reset'
+              ? () => api.resetPasscode(next.input.value)
+              : () => api.setPasscode(next.input.value, mode === 'change' ? current.input.value : undefined);
+          void run(submit, action, (m) => error.show(m === 'Cancelled.' ? null : m)).then((result) => {
+            for (const field of [current, next, repeat]) field.input.value = '';
+            if (result.ok) onDone();
+          });
+        },
+      },
+    },
+    mode === 'change' ? current.el : null,
+    next.el,
+    repeat.el,
+    error.el,
+    h(
+      'div',
+      { class: 'row' },
+      submit,
+      onCancel ? h('button', { class: 'btn secondary', text: 'Cancel', attrs: { type: 'button' }, on: { click: onCancel } }) : null,
+    ),
+  );
+  setTimeout(() => (mode === 'change' ? current.input : next.input).focus(), 0);
+  return form;
+}
+
+function securityCodeLine(): { el: HTMLElement; update(s: AgentSnapshot): void } {
+  const code = h('strong', { class: 'mono' });
+  const el = h('p', { class: 'small muted' }, 'Security code ', code, ': your phone shows the same code when you unlock.');
+  return {
+    el,
+    update(s) {
+      code.textContent = s.securityCode ?? '…';
+      el.hidden = !s.securityCode;
+    },
+  };
+}
+
+/** Right after pairing: a passcode is required before the phone can control this PC. */
+function passcodeSetupScreen(): Screen {
+  const code = securityCodeLine();
+  const el = h(
+    'main',
+    { class: 'screen' },
+    brand('Almost done'),
+    h(
+      'section',
+      { class: 'card stack' },
+      cardTitle(KeyRound, 'Choose a passcode'),
+      h('p', { text: 'Your phone asks for this passcode before it can control this PC. It is stored only on this PC, never on the server.' }),
+      passcodeForm('set', () => void api.hideWindow()),
+      code.el,
+    ),
+  );
+  return { key: 'passcode-setup', el, update: (s) => code.update(s) };
+}
+
+/** Passcode card on the home screen: status, change, forgot (reset), or set one. */
+function passcodeCard(): { el: HTMLElement; update(s: AgentSnapshot): void; promptToSet(): void } {
+  const status = h('p');
+  const lockLine = h('p', { class: 'small warn-text', attrs: { hidden: true } });
+  const code = securityCodeLine();
+  const body = h('div', { class: 'stack' });
+  let editing: PasscodeMode | null = null;
+  let last: AgentSnapshot | null = null;
+  const show = (mode: PasscodeMode | null) => {
+    editing = mode;
+    if (last) render(last);
+  };
+  const render = (s: AgentSnapshot) => {
+    if (editing) {
+      body.replaceChildren(passcodeForm(editing, () => show(null), () => show(null)));
+      return;
+    }
+    const buttons = s.passcode.set
+      ? [
+          h('button', { class: 'btn secondary small', text: 'Change passcode', attrs: { type: 'button' }, on: { click: () => show('change') } }),
+          h('button', { class: 'link small', text: 'Forgot passcode?', attrs: { type: 'button' }, on: { click: () => show('reset') } }),
+        ]
+      : [h('button', { class: 'btn primary small', text: 'Set a passcode', attrs: { type: 'button' }, on: { click: () => show('set') } })];
+    body.replaceChildren(h('div', { class: 'row' }, ...buttons));
+  };
+  const el = h('section', { class: 'card stack passcode-card' }, cardTitle(ShieldCheck, 'Passcode'), status, lockLine, body, code.el);
+  return {
+    el,
+    update(s) {
+      const changed = !last || last.passcode.set !== s.passcode.set;
+      last = s;
+      status.textContent = s.passcode.set
+        ? 'On: your phone must enter the passcode, and unlocks last 5 minutes.'
+        : 'Off: anyone signed in to your account can control this PC. Add a passcode for extra protection.';
+      lockLine.hidden = s.passcode.lockedUntil === null;
+      if (s.passcode.lockedUntil !== null) {
+        lockLine.textContent = `Too many wrong passcodes were entered from a phone. Passcode entry is locked until ${formatTime(s.passcode.lockedUntil)}.`;
+      }
+      code.update(s);
+      if (changed && !editing) render(s);
+    },
+    promptToSet() {
+      show('set');
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+  };
+}
+
 // ----- home (paired) ---------------------------------------------------------------
 
 function toggle(label: string, description: string, onChange: (checked: boolean) => void) {
@@ -547,6 +710,13 @@ function homeScreen(): Screen {
   );
 
   const activity = h('ul', { class: 'activity' });
+  const passcode = passcodeCard();
+  const passcodePrompt = h(
+    'div',
+    { class: 'banner info row between' },
+    h('span', { text: 'Protect this PC with a passcode: your phone will need it to control this PC.' }),
+    h('button', { class: 'btn small primary', text: 'Set passcode', attrs: { type: 'button' }, on: { click: () => passcode.promptToSet() } }),
+  );
 
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
   const signOut = h('button', { class: 'btn danger-outline small', text: 'Log out', attrs: { type: 'button' } });
@@ -592,6 +762,7 @@ function homeScreen(): Screen {
     banners.el,
     extraBanners,
     h('section', { class: 'card' }, nameRow, renameForm, accountLine, phoneLine, error.el),
+    passcode.el,
     h('section', { class: 'card settings' }, cardTitle(SlidersHorizontal, 'Settings'), pause.el, keepAwake.el, autoStart.el, autoStartNote, appearance),
     h('section', { class: 'card' }, cardTitle(Activity, 'Recent activity'), activity),
     h(
@@ -639,6 +810,9 @@ function homeScreen(): Screen {
         items.push(scheduledBanner);
       }
       if (s.paused) items.push(h('div', { class: 'banner warn', text: 'Remote control is paused. Commands from your phone are refused.' }));
+      if (!s.passcode.set && s.features.includes('passcode')) items.push(passcodePrompt);
+      passcode.el.hidden = !s.features.includes('passcode');
+      passcode.update(s);
       if (s.connection !== 'online' && s.connectionDetail) {
         items.push(h('div', { class: 'banner muted-banner', text: `Not connected: ${s.connectionDetail}` }));
       }
@@ -693,7 +867,8 @@ function keyFor(s: AgentSnapshot): string {
     case 'naming':
       return 'naming';
     case 'ready':
-      return s.paired ? 'home' : 'connect';
+      if (!s.paired) return 'connect';
+      return s.passcode.required && !s.passcode.set ? 'passcode-setup' : 'home';
   }
 }
 
@@ -707,6 +882,8 @@ function createScreen(key: string, s: AgentSnapshot): Screen {
       return connectScreen();
     case 'paired':
       return pairedScreen(s);
+    case 'passcode-setup':
+      return passcodeSetupScreen();
     case 'home':
       return homeScreen();
     default:
@@ -735,7 +912,8 @@ api.onPaired(() => {
   setTimeout(() => {
     justPaired = false;
     render();
-    void api.hideWindow();
+    // A newly paired PC asks for a passcode first; the window hides once it is set.
+    if (!(snapshot?.passcode.required && !snapshot.passcode.set)) void api.hideWindow();
   }, 2500);
 });
 

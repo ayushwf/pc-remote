@@ -27,12 +27,12 @@ import type { AppConfig } from '../config.ts';
 import type { Db } from '../db.ts';
 import type { Command } from '../generated/prisma/client.ts';
 import type { Clock } from '../lib/clock.ts';
-import { notFound, notSupported, validationError } from '../lib/errors.ts';
+import { notFound, notSupported, passcodeNotSet, unlockRequired, validationError } from '../lib/errors.ts';
 import type { Hub } from '../ws/hub.ts';
 import type { ActivityService } from './activity.ts';
 import type { AuditService } from './audit.ts';
 import type { RequestMeta } from './auth.ts';
-import { parseStoredFeatures, toCommandDto } from './dto.ts';
+import { parseStoredFeatures, parseStoredState, toCommandDto } from './dto.ts';
 
 /** Result kinds an agent may report for each command type. */
 const ALLOWED_RESULT_KINDS: Record<CommandType, readonly AgentCommandResult['kind'][]> = {
@@ -94,12 +94,24 @@ function looksLikeImage(data: Buffer, mime: 'image/png' | 'image/jpeg'): boolean
 }
 
 export const EXPIRED_MESSAGE = 'The PC did not come online within the time limit, so the command was not delivered.';
+
+/** Who sent a command, and their unlock token (kept in memory only, until delivery). */
+export interface CommandSender {
+  sessionId: string;
+  token: string | null;
+}
 export const RESULT_TIMEOUT_MESSAGE = 'The PC did not report a result in time.';
 const SWEEP_INTERVAL_MS = 15_000;
 
 export class CommandService {
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>();
   private readonly resultTimers = new Map<string, NodeJS.Timeout>();
+  /**
+   * Sender session and unlock token of commands not yet delivered. Deliberately NOT in the
+   * database: the token is a short-lived secret, so after a server restart such a command
+   * reaches the PC without it and the PC asks to unlock again.
+   */
+  private readonly senders = new Map<string, { userId: string; sender: CommandSender; expiresAt: number }>();
   private sweepTimer: NodeJS.Timeout | undefined;
   private sweeping: Promise<void> | undefined;
   private lastHousekeepingMs = 0;
@@ -131,17 +143,28 @@ export class CommandService {
   }
 
   /** Creates a command for a device owned by `userId` and delivers it if the PC is online. */
-  async create(userId: string, deviceId: string, request: CommandRequest, meta: RequestMeta): Promise<CommandDto> {
+  async create(
+    userId: string,
+    deviceId: string,
+    request: CommandRequest,
+    meta: RequestMeta,
+    sender: CommandSender = { sessionId: '', token: null },
+  ): Promise<CommandDto> {
     const device = await this.db.device.findFirst({
       where: { id: deviceId, userId, revoked: false, pairedAt: { not: null } },
-      select: { id: true, features: true },
+      select: { id: true, features: true, state: true },
     });
     if (!device) throw notFound('Device not found');
+
+    // v2 passcode: the PC checks the token itself; this only saves a pointless round trip.
+    const live = this.hub.liveStatus(deviceId);
+    const passcode = live.passcode === undefined ? parseStoredState(device.state).passcode : live.passcode;
+    if (passcode?.set && !sender.token) throw unlockRequired();
+    if (passcode && !passcode.set && passcode.required) throw passcodeNotSet();
 
     // v2 commands only go to PCs that support them (a v1 PC would reject them anyway).
     const required = COMMAND_FEATURE[request.type];
     if (required) {
-      const live = this.hub.liveStatus(deviceId);
       const features = live.features ?? parseStoredFeatures(device.features);
       if (!features.includes(required)) {
         const label = COMMAND_META[request.type].label;
@@ -179,6 +202,7 @@ export class CommandService {
     });
     this.publish(command);
     this.scheduleExpiry(command.id, command.expiresAt);
+    if (sender.sessionId) this.senders.set(command.id, { userId, sender, expiresAt: command.expiresAt.getTime() });
 
     if (this.hub.getAgent(deviceId)) {
       const delivered = await this.deliver(command);
@@ -205,11 +229,13 @@ export class CommandService {
     });
     if (claimed.count !== 1) return null;
 
+    const origin = this.senders.get(command.id);
     const sent = await this.hub.sendToAgent(command.deviceId, {
       type: 'command',
       commandId: command.id,
       command: { type: command.type as CommandType, params: JSON.parse(command.params) as unknown },
       expiresAt: command.expiresAt.toISOString(),
+      ...(origin ? { auth: { userId: origin.userId, sessionId: origin.sender.sessionId, token: origin.sender.token } } : {}),
     });
     if (!sent) {
       // The socket closed between the check and the write: put it back so a reconnect can retry.
@@ -220,6 +246,7 @@ export class CommandService {
       return null;
     }
 
+    this.senders.delete(command.id);
     this.clearTimer(this.expiryTimers, command.id);
     this.scheduleResultTimeout(command.id);
     const row = await this.db.command.findUnique({ where: { id: command.id } });
@@ -352,6 +379,7 @@ export class CommandService {
       data: { status: 'expired', error: EXPIRED_MESSAGE, completedAt: now },
     });
     if (res.count !== 1) return;
+    this.senders.delete(commandId);
     await this.scrubStored(commandId);
     this.clearTimer(this.expiryTimers, commandId);
     const row = await this.db.command.findUnique({ where: { id: commandId } });
@@ -401,6 +429,7 @@ export class CommandService {
         data: { status: 'failed', error: reason, completedAt: now },
       });
       if (res.count !== 1) continue;
+      this.senders.delete(id);
       await this.scrubStored(id);
       this.clearTimer(this.expiryTimers, id);
       this.clearTimer(this.resultTimers, id);
@@ -483,6 +512,10 @@ export class CommandService {
 
   /** Deletes data that is past its retention period (at most every 10 minutes). */
   private async housekeeping(now: Date): Promise<void> {
+    // Undelivered commands past their expiry no longer need their sender's token.
+    for (const [commandId, entry] of this.senders) {
+      if (entry.expiresAt <= now.getTime()) this.senders.delete(commandId);
+    }
     if (now.getTime() - this.lastHousekeepingMs < 10 * 60_000) return;
     this.lastHousekeepingMs = now.getTime();
     const screenshotCutoff = new Date(now.getTime() - this.config.screenshotRetentionHours * 3_600_000);

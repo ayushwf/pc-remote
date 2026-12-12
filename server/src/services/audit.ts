@@ -14,6 +14,8 @@ export type AuditAction =
   | 'device.renamed'
   | 'device.revoked'
   | 'device.pairing_code_created'
+  | 'device.unlocked'
+  | 'device.unlock_failed'
   | 'pairing.failed'
   | 'command.sent'
   | 'command.delivered'

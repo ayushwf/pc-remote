@@ -6,10 +6,11 @@
  * sends must be `auth`.
  */
 import { z } from 'zod';
-import { commandDtoSchema, deviceDtoSchema } from './api.ts';
+import { commandDtoSchema, deviceDtoSchema, devicePasscodeSchema } from './api.ts';
 import { agentCommandResultSchema, commandTypeSchema, systemStatsSchema } from './commands.ts';
 import { ERROR_MESSAGE_MAX_LENGTH } from './constants.ts';
 import { activityEventSchema, featureListSchema, nowPlayingSchema, scheduledStateSchema } from './features.ts';
+import { passcodeStateSchema, sealedSchema, UNLOCK_OUTCOMES, unlockKeySchema, unlockRequestSchema, unlockTokenSchema } from './passcode.ts';
 
 /**
  * Protocol version. 1 = the original release; 2 adds PC features, live media, the activity
@@ -23,6 +24,10 @@ const agentStateFields = {
   features: featureListSchema.optional(),
   keepAwake: z.boolean().optional(),
   scheduled: scheduledStateSchema.nullable().optional(),
+  /** Passcode state (never the passcode itself, nor its hash). */
+  passcode: passcodeStateSchema.optional(),
+  /** Public key the phone encrypts unlock requests with. */
+  unlockKey: unlockKeySchema.nullable().optional(),
 };
 
 // ----- Agent -> Server ------------------------------------------------------
@@ -58,6 +63,17 @@ export const agentActivityMessageSchema = z.object({
   events: z.array(activityEventSchema).min(1).max(50),
 });
 
+/** v2: the PC's answer to an unlock request (the grant is sealed for the phone). */
+export const agentUnlockResultMessageSchema = z.object({
+  type: z.literal('unlock_result'),
+  requestId: z.string().min(1).max(64),
+  outcome: z.enum(UNLOCK_OUTCOMES),
+  sealed: sealedSchema.optional(),
+  attemptsLeft: z.number().int().nonnegative().optional(),
+  lockedUntil: z.number().int().nonnegative().optional(),
+});
+export type AgentUnlockResultMessage = z.infer<typeof agentUnlockResultMessageSchema>;
+
 export const agentCommandResultMessageSchema = z.object({
   type: z.literal('command_result'),
   commandId: z.string().min(1).max(64),
@@ -72,12 +88,25 @@ export const agentToServerMessageSchema = z.discriminatedUnion('type', [
   agentCommandResultMessageSchema,
   agentMediaMessageSchema,
   agentActivityMessageSchema,
+  agentUnlockResultMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;
 export type AgentHeartbeatMessage = z.infer<typeof agentHeartbeatMessageSchema>;
 export type AgentCommandResultMessage = z.infer<typeof agentCommandResultMessageSchema>;
 
 // ----- Server -> Agent ------------------------------------------------------
+
+/** The phone user and session a request came from, as authenticated by the server. */
+export const requestOriginSchema = z.object({
+  userId: z.string().min(1).max(64),
+  sessionId: z.string().min(1).max(64),
+});
+export type RequestOrigin = z.infer<typeof requestOriginSchema>;
+
+export const commandAuthSchema = requestOriginSchema.extend({
+  token: unlockTokenSchema.nullable(),
+});
+export type CommandAuth = z.infer<typeof commandAuthSchema>;
 
 export const serverToAgentMessageSchema = z.discriminatedUnion('type', [
   z.object({
@@ -95,11 +124,20 @@ export const serverToAgentMessageSchema = z.discriminatedUnion('type', [
     // Params are re-validated by the agent with parseCommandRequest().
     command: z.object({ type: commandTypeSchema, params: z.unknown() }),
     expiresAt: z.string(),
+    /** v2: who sent it (as authenticated by the server) and their unlock token, if any. */
+    auth: commandAuthSchema.optional(),
   }),
   z.object({ type: z.literal('paired'), name: z.string() }),
   z.object({ type: z.literal('renamed'), name: z.string() }),
   z.object({ type: z.literal('error'), message: z.string() }),
   z.object({ type: z.literal('activity_ack'), ids: z.array(z.string()).max(50) }),
+  /** v2: an end-to-end encrypted unlock request from a phone (the server cannot read it). */
+  z.object({
+    type: z.literal('unlock'),
+    requestId: z.string().min(1).max(64),
+    origin: requestOriginSchema,
+    request: unlockRequestSchema,
+  }),
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -124,6 +162,8 @@ export const deviceStatusEventSchema = z.object({
   features: z.array(z.string()).optional(),
   keepAwake: z.boolean().optional(),
   scheduled: z.object({ action: z.enum(['shutdown', 'restart', 'sleep']), at: z.string() }).nullable().optional(),
+  passcode: devicePasscodeSchema.nullable().optional(),
+  unlockKey: z.string().nullable().optional(),
 });
 export type DeviceStatusEvent = z.infer<typeof deviceStatusEventSchema>;
 

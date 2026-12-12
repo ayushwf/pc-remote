@@ -923,3 +923,153 @@ input[type='checkbox'].switch:disabled {
   align-items: center;
   gap: 6px;
 }
+
+/* ----- passcode gate (v2) ------------------------------------------------------------------------ */
+
+.passcode-gate {
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+  text-align: center;
+  background:
+    radial-gradient(120% 70% at 50% -10%, color-mix(in srgb, var(--violet) 18%, transparent), transparent 62%),
+    var(--surface);
+}
+
+.gate-head {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  max-width: 34ch;
+}
+
+.gate-head h2 {
+  font-size: 19px;
+}
+
+.gate-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  color: #fff;
+  background: var(--gradient);
+  box-shadow: var(--shadow-glow);
+}
+
+.pin-dots {
+  display: flex;
+  gap: 12px;
+  min-height: 16px;
+}
+
+.pin-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.2s var(--ease-spring);
+}
+
+.pin-dot.filled {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 72px);
+  gap: 12px;
+}
+
+.key {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.key:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.key:active:not(:disabled) {
+  transform: scale(0.92);
+  background: var(--gradient-soft);
+}
+
+.key.ghost {
+  border-color: transparent;
+  background: transparent;
+  font-size: 17px;
+  color: var(--text-2);
+}
+
+.key:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.passcode-gate .btn.wide {
+  max-width: 260px;
+}
+
+.passcode-gate .notice,
+.passcode-gate .error {
+  max-width: 360px;
+  text-align: left;
+}
+
+.key-changed {
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+}
+
+.gate-foot {
+  max-width: 40ch;
+}
+
+.passcode-gate .mono {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  letter-spacing: 0.02em;
+}
+
+.unlocked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 360px) {
+  .keypad {
+    grid-template-columns: repeat(3, 64px);
+  }
+
+  .key {
+    width: 64px;
+    height: 64px;
+  }
+}

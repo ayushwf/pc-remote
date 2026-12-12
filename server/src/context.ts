@@ -9,6 +9,7 @@ import type { AuthService } from './services/auth.ts';
 import type { CommandService } from './services/commands.ts';
 import type { DeviceService } from './services/devices.ts';
 import type { PairingService } from './services/pairing.ts';
+import type { UnlockService } from './services/unlock.ts';
 import type { Hub } from './ws/hub.ts';
 
 export interface AppServices {
@@ -18,6 +19,7 @@ export interface AppServices {
   pairing: PairingService;
   commands: CommandService;
   activity: ActivityService;
+  unlock: UnlockService;
 }
 
 /** Everything a route or socket handler needs; attached to the Fastify instance as `app.ctx`. */

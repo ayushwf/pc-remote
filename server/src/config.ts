@@ -55,6 +55,7 @@ export interface AppConfig {
     pairingCode: RateLimitRule;
     register: RateLimitRule;
     commands: RateLimitRule;
+    unlock: RateLimitRule;
     wsConnect: RateLimitRule;
     general: RateLimitRule;
   };
@@ -224,6 +225,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       pairingCode: { max: 10, windowMs: minute },
       register: { max: 10, windowMs: minute },
       commands: { max: e.RATE_LIMIT_COMMANDS_PER_MINUTE, windowMs: minute },
+      // The PC enforces the real lockout; this only stops a flood of requests.
+      unlock: { max: 10, windowMs: minute },
       wsConnect: { max: 30, windowMs: minute },
       general: { max: 300, windowMs: minute },
     },

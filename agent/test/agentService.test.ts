@@ -4,7 +4,13 @@
  */
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { systemStatsSchema } from '@pc-remote/shared';
+import {
+  openUnlockReply,
+  sealUnlockRequest,
+  systemStatsSchema,
+  UNLOCK_REQUIRED_MESSAGE,
+  unlockGrantSchema,
+} from '@pc-remote/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { AgentService } from '../src/core/agentService.ts';
@@ -124,6 +130,7 @@ async function setup(options: { credentials?: StoredCredentials | null; fetchImp
     onPaired,
     connectionOptions: { backoff: { baseMs: 20, maxMs: 100, jitter: 0 }, livenessTimeoutMs: 5000, replacedDelayMs: 50 },
     ...(options.stateStore ? { stateStore: options.stateStore } : {}),
+    argon2: { m: 256, t: 1, p: 1 },
   });
   cleanups.push(() => service.dispose());
   return { relay, store, service, ui, runner, onPaired };
@@ -156,9 +163,12 @@ describe('agent service with a relay', () => {
       dryRun: true,
       // v2 additions (a v1 server ignores them)
       protocol: 2,
-      features: expect.arrayContaining(['media', 'now_playing', 'apps', 'find_pc', 'brightness', 'keep_awake', 'clipboard', 'schedule', 'activity']),
+      features: expect.arrayContaining(['media', 'now_playing', 'apps', 'find_pc', 'brightness', 'keep_awake', 'clipboard', 'schedule', 'activity', 'passcode']),
       keepAwake: false,
       scheduled: null,
+      // Passcode state and the public unlock key, never the passcode or its hash.
+      passcode: { set: false, required: false, lockedUntil: null },
+      unlockKey: expect.stringMatching(/^[A-Za-z0-9_-]{87}$/),
     });
     const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat');
     expect(heartbeat).toMatchObject({ paused: false, dryRun: true });
@@ -418,5 +428,83 @@ describe('agent service, protocol 2', () => {
     expect(stateStore.current.keepAwake).toBe(true);
     const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat' && m.keepAwake === true);
     expect(heartbeat.keepAwake).toBe(true);
+  });
+});
+
+describe('agent service, passcode', () => {
+  async function v2Auth(relay: Awaited<ReturnType<typeof startRelay>>, paired = true) {
+    const connection = await relay.nextConnection();
+    const auth = await connection.inbox.next((m) => m.type === 'auth');
+    connection.send({ type: 'auth_ok', deviceId: 'dev-1', name: 'Test PC', paired, heartbeatIntervalMs: 60_000, protocol: 2 });
+    return { connection, auth };
+  }
+  const ORIGIN = { userId: 'user-1', sessionId: 'session-1' };
+
+  async function unlock(connection: RelayConnection, unlockKey: string, pin: string, requestId = 'u-1') {
+    const { request, channel } = await sealUnlockRequest(unlockKey, 'dev-1', { pin, ts: Date.now() });
+    connection.send({ type: 'unlock', requestId, origin: ORIGIN, request });
+    const result = await connection.inbox.next((m) => m.type === 'unlock_result' && m.requestId === requestId);
+    const grant = result.sealed ? unlockGrantSchema.parse(await openUnlockReply(channel, result.sealed as { iv: string; ct: string })) : null;
+    return { result, grant };
+  }
+
+  it('refuses every command without a valid unlock token once a passcode is set', async () => {
+    const { relay, service, runner } = await setup();
+    await service.init();
+    await service.setPasscode('482915');
+    const { connection } = await v2Auth(relay);
+    connection.send({ ...commandMessage('c-1', { type: 'lock', params: {} }), auth: { ...ORIGIN, token: null } });
+    const refused = await connection.inbox.next((m) => m.type === 'command_result' && m.commandId === 'c-1');
+    expect(refused).toMatchObject({ success: false, error: UNLOCK_REQUIRED_MESSAGE });
+    // A v1 server sends no auth at all: refused too.
+    connection.send(commandMessage('c-2', { type: 'lock', params: {} }));
+    expect(await connection.inbox.next((m) => m.commandId === 'c-2')).toMatchObject({ success: false });
+    await vi.waitFor(() => expect(service.snapshot().activity).toHaveLength(2));
+    expect(service.snapshot().activity.every((entry) => !entry.success)).toBe(true);
+    // Nothing but read-only probes (battery for the heartbeat) ever reached the process runner.
+    expect(vi.mocked(runner.run).mock.calls.map(([file]) => file).filter((file) => !file.endsWith('powershell.exe'))).toEqual([]);
+  });
+
+  it('unlocks with the end-to-end encrypted passcode and then runs commands with the token', async () => {
+    const { relay, service, ui } = await setup();
+    await service.init();
+    await service.setPasscode('482915');
+    const { connection, auth } = await v2Auth(relay);
+    const unlockKey = auth.unlockKey as string;
+
+    const wrong = await unlock(connection, unlockKey, '000000', 'u-wrong');
+    expect(wrong.result).toMatchObject({ outcome: 'wrong', attemptsLeft: 4 });
+    expect(ui.notify).toHaveBeenCalledWith('Wrong passcode', expect.stringContaining('4 attempts left'));
+
+    const right = await unlock(connection, unlockKey, '482915', 'u-right');
+    expect(right.result.outcome).toBe('ok');
+    const token = right.grant?.token ?? null;
+    connection.send({ ...commandMessage('c-1', { type: 'volume_set', params: { level: 20 } }), auth: { ...ORIGIN, token } });
+    expect(await connection.inbox.next((m) => m.commandId === 'c-1')).toMatchObject({ success: true });
+    // The same token from another phone session is refused.
+    connection.send({ ...commandMessage('c-2', { type: 'lock', params: {} }), auth: { ...ORIGIN, sessionId: 'session-2', token } });
+    expect(await connection.inbox.next((m) => m.commandId === 'c-2')).toMatchObject({ success: false, error: UNLOCK_REQUIRED_MESSAGE });
+  });
+
+  it('reports the passcode state (never the passcode) and requires one after a new pairing', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    const { connection, auth } = await v2Auth(relay, false);
+    expect(auth.passcode).toEqual({ set: false, required: false, lockedUntil: null });
+    connection.send({ type: 'paired', name: 'Test PC' });
+    await vi.waitFor(() => expect(service.snapshot().passcode.required).toBe(true));
+    const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat' && (m.passcode as { required?: boolean } | undefined)?.required === true);
+    expect(heartbeat.passcode).toEqual({ set: false, required: true, lockedUntil: null });
+    await service.setPasscode('2468');
+    const after = await connection.inbox.next((m) => m.type === 'heartbeat' && (m.passcode as { set?: boolean } | undefined)?.set === true);
+    expect(JSON.stringify(after)).not.toContain('2468');
+  });
+
+  it('does not require a passcode on a PC that was already paired before the update', async () => {
+    const { relay, service } = await setup();
+    await service.init();
+    await v2Auth(relay, true);
+    await vi.waitFor(() => expect(service.snapshot().connection).toBe('online'));
+    expect(service.snapshot().passcode).toEqual({ set: false, required: false, lockedUntil: null });
   });
 });

@@ -8,7 +8,8 @@
  *   npm run agent:sim -- --email demo@pc-remote.test --password "demo password 123" --signup
  *   npm run agent:sim -- --email you@example.com            (asks for nothing; reads PCREMOTE_PASSWORD)
  *
- * Options: --server <url> (default http://localhost:8080), --name <PC name>, --signup.
+ * Options: --server <url> (default http://localhost:8080), --name <PC name>, --signup,
+ *          --passcode <4-8 digits> (a newly paired PC needs one before it accepts commands).
  * It prints a 6-digit pairing code to enter in the phone app, then stays online until Ctrl+C.
  */
 import os from 'node:os';
@@ -26,6 +27,7 @@ const { values } = parseArgs({
     password: { type: 'string' },
     name: { type: 'string', default: 'Simulated PC' },
     signup: { type: 'boolean', default: false },
+    passcode: { type: 'string' },
   },
 });
 
@@ -101,6 +103,12 @@ async function main(): Promise<void> {
     confirmPassword: password,
   });
   await agent.register(values.name);
+  if (values.passcode) {
+    await agent.setPasscode(values.passcode);
+    logger.info(`Passcode set (security code ${agent.snapshot().securityCode ?? '?'}); the phone asks for it before controlling this PC`);
+  } else {
+    logger.info('No --passcode given: once paired, this PC refuses commands until a passcode is set');
+  }
   const pairing = await agent.createPairingCode();
   logger.info(`Pairing code: ${pairing.code.slice(0, 3)} ${pairing.code.slice(3)} (valid ${Math.round(pairing.ttlSeconds / 60)} min)`);
   logger.info(`Open ${pairing.webUrl}/pair on the phone and enter the code, or open ${pairing.pairUrl}`);

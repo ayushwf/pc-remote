@@ -1,4 +1,12 @@
-import { type DeviceDto, type Feature, type NowPlaying, type ScheduledState, type SystemStats, WS_CLOSE } from '@pc-remote/shared';
+import {
+  type DeviceDto,
+  type Feature,
+  type NowPlaying,
+  type PasscodeState,
+  type ScheduledState,
+  type SystemStats,
+  WS_CLOSE,
+} from '@pc-remote/shared';
 import type { Db } from '../db.ts';
 import type { Device } from '../generated/prisma/client.ts';
 import type { Clock } from '../lib/clock.ts';
@@ -8,7 +16,7 @@ import type { Hub } from '../ws/hub.ts';
 import type { AuditService } from './audit.ts';
 import type { RequestMeta } from './auth.ts';
 import type { CommandService } from './commands.ts';
-import { parseStoredFeatures, parseStoredState, toDeviceDto } from './dto.ts';
+import { parseStoredFeatures, parseStoredState, passcodeDto, toDeviceDto } from './dto.ts';
 
 const DEVICE_TOKEN_PREFIX = 'pcr_dev';
 /** lastSeenAt/lastStats are written at most this often per device (heartbeats are frequent). */
@@ -162,13 +170,21 @@ export class DeviceService {
   /** v2: stores the PC's reported features and state (called only when they change). */
   async saveAgentState(
     deviceId: string,
-    data: { features?: Feature[]; keepAwake?: boolean; scheduled?: ScheduledState | null },
+    data: {
+      features?: Feature[];
+      keepAwake?: boolean;
+      scheduled?: ScheduledState | null;
+      passcode?: PasscodeState;
+      unlockKey?: string | null;
+    },
   ): Promise<void> {
     const device = await this.db.device.findUnique({ where: { id: deviceId }, select: { state: true } });
     if (!device) return;
     const state = parseStoredState(device.state);
     if (data.keepAwake !== undefined) state.keepAwake = data.keepAwake;
     if (data.scheduled !== undefined) state.scheduled = data.scheduled;
+    if (data.passcode !== undefined) state.passcode = data.passcode;
+    if (data.unlockKey !== undefined) state.unlockKey = data.unlockKey;
     await this.db.device.updateMany({
       where: { id: deviceId, revoked: false },
       data: {
@@ -185,16 +201,22 @@ export class DeviceService {
     let features = live.features;
     let keepAwake = live.keepAwake;
     let scheduled = live.scheduled;
-    if (!live.online) {
+    let passcode = live.passcode;
+    let unlockKey = live.unlockKey;
+    if (!live.online || passcode === undefined) {
       const device = await this.db.device.findUnique({
         where: { id: deviceId },
         select: { lastSeenAt: true, features: true, state: true },
       });
-      lastSeenAt = device?.lastSeenAt?.toISOString() ?? null;
       const stored = parseStoredState(device?.state ?? null);
-      features = parseStoredFeatures(device?.features ?? null);
-      keepAwake = stored.keepAwake;
-      scheduled = stored.scheduled;
+      if (!live.online) {
+        lastSeenAt = device?.lastSeenAt?.toISOString() ?? null;
+        features = parseStoredFeatures(device?.features ?? null);
+        keepAwake = stored.keepAwake;
+        scheduled = stored.scheduled;
+      }
+      if (passcode === undefined) passcode = stored.passcode;
+      if (unlockKey === undefined) unlockKey = stored.unlockKey;
     }
     this.hub.broadcastToUser(userId, {
       type: 'device_status',
@@ -207,6 +229,8 @@ export class DeviceService {
       features: features ?? [],
       keepAwake: keepAwake ?? false,
       scheduled: scheduled ? { action: scheduled.action, at: new Date(scheduled.at).toISOString() } : null,
+      passcode: passcodeDto(passcode ?? null),
+      unlockKey: unlockKey ?? null,
     });
   }
 

@@ -10,9 +10,14 @@ export interface StoreState {
   commands: Record<string, CommandDto[]>;
   /** The live socket is connected and authenticated. */
   live: boolean;
+  /**
+   * Passcode unlocks per device: the token from the PC and when it expires (phone clock).
+   * Memory only: a reload means unlocking again.
+   */
+  unlocks: Record<string, { token: string; expiresAt: number }>;
 }
 
-const EMPTY: StoreState = { devices: {}, devicesLoaded: false, loadError: null, commands: {}, live: false };
+const EMPTY: StoreState = { devices: {}, devicesLoaded: false, loadError: null, commands: {}, live: false, unlocks: {} };
 const HISTORY_LIMIT = 50;
 
 const byNewest = (a: CommandDto, b: CommandDto) => Date.parse(b.createdAt) - Date.parse(a.createdAt);
@@ -42,6 +47,16 @@ export class Store {
     this.set(EMPTY);
   }
 
+  setUnlock(deviceId: string, token: string, expiresAt: number): void {
+    this.set({ unlocks: { ...this.state.unlocks, [deviceId]: { token, expiresAt } } });
+  }
+
+  clearUnlock(deviceId: string): void {
+    if (!this.state.unlocks[deviceId]) return;
+    const { [deviceId]: _removed, ...unlocks } = this.state.unlocks;
+    this.set({ unlocks });
+  }
+
   setLive(live: boolean): void {
     if (this.state.live !== live) this.set({ live });
   }
@@ -61,7 +76,8 @@ export class Store {
   removeDevice(deviceId: string): void {
     const { [deviceId]: _removed, ...devices } = this.state.devices;
     const { [deviceId]: _history, ...commands } = this.state.commands;
-    this.set({ devices, commands });
+    const { [deviceId]: _unlock, ...unlocks } = this.state.unlocks;
+    this.set({ devices, commands, unlocks });
   }
 
   setCommands(deviceId: string, commands: CommandDto[]): void {
@@ -100,6 +116,8 @@ export class Store {
           ...(message.features ? { features: message.features.filter(isFeature) } : {}),
           ...(message.keepAwake !== undefined ? { keepAwake: message.keepAwake } : {}),
           ...(message.scheduled !== undefined ? { scheduled: message.scheduled } : {}),
+          ...(message.passcode !== undefined ? { passcode: message.passcode } : {}),
+          ...(message.unlockKey !== undefined ? { unlockKey: message.unlockKey } : {}),
           // Nothing plays on a PC that went offline.
           ...(message.online ? {} : { nowPlaying: null }),
         });

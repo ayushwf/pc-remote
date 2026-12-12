@@ -5,7 +5,15 @@
  * instance (see README "Scaling"). Every agent and phone socket of a user must
  * terminate on the same process for relaying to work.
  */
-import type { Feature, NowPlaying, ScheduledState, ServerToAgentMessage, ServerToClientMessage, SystemStats } from '@pc-remote/shared';
+import type {
+  Feature,
+  NowPlaying,
+  PasscodeState,
+  ScheduledState,
+  ServerToAgentMessage,
+  ServerToClientMessage,
+  SystemStats,
+} from '@pc-remote/shared';
 import { WebSocket } from 'ws';
 
 export interface AgentConnection {
@@ -23,6 +31,9 @@ export interface AgentConnection {
   keepAwake: boolean;
   scheduled: ScheduledState | null;
   nowPlaying: NowPlaying | null;
+  /** v2 passcode state and unlock key (undefined: not reported, e.g. a v1 PC). */
+  passcode: PasscodeState | null | undefined;
+  unlockKey: string | null | undefined;
 }
 
 export interface ClientConnection {
@@ -41,6 +52,9 @@ export interface LiveStatus {
   keepAwake: boolean | null;
   scheduled: ScheduledState | null | undefined;
   nowPlaying: NowPlaying | null;
+  /** undefined: use the stored state. */
+  passcode: PasscodeState | null | undefined;
+  unlockKey: string | null | undefined;
 }
 
 function sendJson(socket: WebSocket, message: unknown): Promise<boolean> {
@@ -80,7 +94,18 @@ export class Hub {
   liveStatus(deviceId: string): LiveStatus {
     const conn = this.agents.get(deviceId);
     if (!conn) {
-      return { online: false, paused: false, dryRun: false, stats: null, features: null, keepAwake: null, scheduled: undefined, nowPlaying: null };
+      return {
+        online: false,
+        paused: false,
+        dryRun: false,
+        stats: null,
+        features: null,
+        keepAwake: null,
+        scheduled: undefined,
+        nowPlaying: null,
+        passcode: undefined,
+        unlockKey: undefined,
+      };
     }
     return {
       online: true,
@@ -91,6 +116,8 @@ export class Hub {
       keepAwake: conn.keepAwake,
       scheduled: conn.scheduled,
       nowPlaying: conn.nowPlaying,
+      passcode: conn.passcode,
+      unlockKey: conn.unlockKey,
     };
   }
 

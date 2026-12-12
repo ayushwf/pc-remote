@@ -1,4 +1,11 @@
-import { idSchema, parseCommandRequest, renameDeviceRequestSchema } from '@pc-remote/shared';
+import {
+  idSchema,
+  parseCommandRequest,
+  renameDeviceRequestSchema,
+  sendCommandBodySchema,
+  unlockRequestSchema,
+  unlockTokenSchema,
+} from '@pc-remote/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { getUser, requestMeta, requireUser } from '../auth/guards.ts';
@@ -20,6 +27,7 @@ function parseId(params: unknown, what: string): string {
 export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   const { services, config } = app.ctx;
   const commandLimit = limitAfterAuth(config.rateLimits.commands, (request) => request.userAuth?.userId);
+  const unlockLimit = limitAfterAuth(config.rateLimits.unlock, (request) => request.userAuth?.userId);
 
   app.get('/api/devices', { preHandler: requireUser }, async (request) => {
     return { devices: await services.devices.listForUser(getUser(request).userId) };
@@ -46,8 +54,24 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
     const deviceId = parseId(request.params, 'Device');
     const parsed = parseCommandRequest(request.body);
     if (!parsed.ok) throw validationError(parsed.error);
-    const command = await services.commands.create(getUser(request).userId, deviceId, parsed.value, requestMeta(request));
+    // The unlock token is passed to the PC (which checks it) and never stored.
+    const { unlockToken } = parseOrThrow(sendCommandBodySchema, request.body);
+    if (unlockToken !== undefined && !unlockTokenSchema.safeParse(unlockToken).success) throw validationError('Invalid unlock token');
+    const user = getUser(request);
+    const command = await services.commands.create(user.userId, deviceId, parsed.value, requestMeta(request), {
+      sessionId: user.sessionId,
+      token: unlockToken ?? null,
+    });
     return reply.code(202).send({ command });
+  });
+
+  // v2: end-to-end encrypted passcode check, answered by the PC itself.
+  app.post('/api/devices/:id/unlock', { preHandler: requireUser, config: unlockLimit }, async (request) => {
+    const deviceId = parseId(request.params, 'Device');
+    const body = parseOrThrow(unlockRequestSchema, request.body);
+    const user = getUser(request);
+    const sealed = await services.unlock.unlock({ userId: user.userId, sessionId: user.sessionId }, deviceId, body, requestMeta(request));
+    return { sealed };
   });
 
   app.get('/api/devices/:id/commands', { preHandler: requireUser }, async (request) => {

@@ -20,15 +20,24 @@ import {
   passwordSchema,
   type Platform,
   PROTOCOL_VERSION,
+  unlockKeyFingerprint,
 } from '@pc-remote/shared';
 import type { ActivityEntry, AgentPhase, AgentSnapshot } from '../contract.ts';
 import { AgentApi, ApiError, type FetchLike, type UserSession } from './api.ts';
 import { agentSocketUrl, normaliseServerUrl } from './buildInfo.ts';
-import { AgentConnection, type AgentConnectionOptions, type CommandMessage, type ConnectionState } from './connection.ts';
+import {
+  AgentConnection,
+  type AgentConnectionOptions,
+  type CommandMessage,
+  type ConnectionState,
+  type UnlockMessage,
+} from './connection.ts';
 import type { CredentialStore, StoredCredentials } from './credentials.ts';
 import { CommandExecutor, describeError, DRY_RUN_TRACK, type ExecutionOutcome } from './executor.ts';
 import { createDriver, type DriverOptions, type PlatformDriver } from './platform/index.ts';
 import { createExec } from './runner.ts';
+import { MemoryPasscodeStore, PasscodeManager, type PasscodeStore, type UnlockAnswer } from './passcode.ts';
+import type { Argon2Params } from './passcodeHash.ts';
 import { type AgentStateStore, MemoryStateStore } from './stateStore.ts';
 import { SystemInfo } from './systemInfo.ts';
 import type { AgentUi, Logger, ProcessRunner } from './types.ts';
@@ -56,6 +65,10 @@ export interface AgentServiceOptions {
   connectionOptions?: Partial<Pick<AgentConnectionOptions, 'backoff' | 'livenessTimeoutMs' | 'replacedDelayMs'>>;
   /** Where the schedule, keep-awake and unsent activity survive restarts (default: memory). */
   stateStore?: AgentStateStore;
+  /** Where the passcode hash, lockout and unlock key live (default: memory). */
+  passcodeStore?: PasscodeStore;
+  /** argon2id cost (tests use a cheap one). */
+  argon2?: Argon2Params;
 }
 
 export interface AuthInput {
@@ -125,6 +138,10 @@ export class AgentService {
   private serverProtocol = 1;
   private stopMedia: (() => void) | null = null;
   private readonly stateStore: AgentStateStore;
+  /** v2 passcode; `awaitingPairing`: the server said "not paired yet", so the next pairing is new. */
+  readonly passcode: PasscodeManager;
+  private awaitingPairing = false;
+  private securityCode: string | null = null;
   private readonly listeners = new Set<(snapshot: AgentSnapshot) => void>();
   private readonly hostname: string;
   readonly driver: PlatformDriver;
@@ -136,6 +153,32 @@ export class AgentService {
     this.paused = options.paused ?? false;
     this.stateStore = options.stateStore ?? new MemoryStateStore();
     this.hostname = options.hostname ?? os.hostname();
+    this.passcode = new PasscodeManager({
+      store: options.passcodeStore ?? new MemoryPasscodeStore(),
+      ...(options.argon2 ? { argon2: options.argon2 } : {}),
+      events: {
+        onFailedAttempt: (attemptsLeft) => {
+          this.recordActivity('passcode_failed');
+          options.ui.notify(
+            'Wrong passcode',
+            `Someone entered a wrong passcode for this PC from a phone. ${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left before passcode entry locks.`,
+          );
+        },
+        onLocked: (lockedUntil) => {
+          this.recordActivity('passcode_locked');
+          options.ui.notify(
+            'Passcode entry locked',
+            `Too many wrong passcodes were entered from a phone. Locked until ${new Date(lockedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`,
+          );
+        },
+        onChanged: (kind) => this.recordActivity(kind === 'reset' ? 'passcode_reset' : 'passcode_changed'),
+        onStateChange: () => {
+          this.connection?.sendHeartbeatNow();
+          this.emit();
+        },
+        onRefused: (reason) => options.logger.warn(`Refused ${reason}`),
+      },
+    });
     const exec = createExec({ runner: options.runner, dryRun: options.dryRun, logger: options.logger });
     this.driver = createDriver(options.platform, exec, options.driverOptions);
     this.systemInfo = new SystemInfo({
@@ -190,6 +233,8 @@ export class AgentService {
       scheduled: this.scheduledState(),
       keepAwake: this.keepAwake,
       features: [...this.features],
+      passcode: this.passcode.state,
+      securityCode: this.securityCode,
       pendingNotice: this.executor.pendingNotice,
       credentialsPersisted: this.options.credentials.persistent,
       notice: this.notice,
@@ -212,6 +257,8 @@ export class AgentService {
 
   async init(): Promise<void> {
     await this.restoreState();
+    await this.passcode.init();
+    this.securityCode = this.passcode.publicKey ? await unlockKeyFingerprint(this.passcode.publicKey) : null;
     this.features = await this.computeFeatures();
     let stored: StoredCredentials | null = null;
     try {
@@ -234,6 +281,7 @@ export class AgentService {
   async dispose(): Promise<void> {
     this.stopConnection();
     this.executor.dispose();
+    this.passcode.dispose();
     await this.persist();
     await this.discardPending();
     this.listeners.clear();
@@ -358,8 +406,20 @@ export class AgentService {
       }
     }
     await this.options.credentials.clear();
+    this.passcode.revokeAll();
     this.resetToSignedOut(null);
     return { warning };
+  }
+
+  // ----- v2: passcode (set and reset only from the PC app) ------------------------------
+
+  async setPasscode(passcode: string, current?: string): Promise<void> {
+    await this.passcode.set(passcode, current);
+  }
+
+  async resetPasscode(passcode: string): Promise<void> {
+    await this.passcode.reset(passcode);
+    this.options.ui.notify('Passcode reset', 'The passcode for controlling this PC from a phone was reset on this PC.');
   }
 
   setServerUrl(value: string): string {
@@ -462,7 +522,7 @@ export class AgentService {
 
   private async computeFeatures(): Promise<Feature[]> {
     const ui = this.options.ui;
-    const features: Feature[] = ['schedule', 'activity'];
+    const features: Feature[] = ['schedule', 'activity', 'passcode'];
     if (ui.findPc) features.push('find_pc');
     if (ui.writeClipboard) features.push('clipboard');
     if (ui.setKeepAwake) features.push('keep_awake');
@@ -598,6 +658,8 @@ export class AgentService {
         features: this.features,
         keepAwake: this.keepAwake,
         scheduled: this.scheduledState(),
+        passcode: this.passcode.state,
+        unlockKey: this.passcode.publicKey,
       }),
       initialState: () => ({
         paused: this.paused,
@@ -606,6 +668,8 @@ export class AgentService {
         features: this.features,
         keepAwake: this.keepAwake,
         scheduled: this.scheduledState(),
+        passcode: this.passcode.state,
+        unlockKey: this.passcode.publicKey,
       }),
       onCommand: (message) => void this.handleCommand(connection, message),
       onCredentialsRejected: (reason) => void this.handleCredentialsRejected(reason),
@@ -618,6 +682,9 @@ export class AgentService {
       onAuthenticated: ({ name, paired, protocol }) => {
         this.deviceName = name;
         this.serverProtocol = protocol;
+        // A PC that is not paired yet will be paired with this version: it then needs a passcode.
+        if (!paired) this.awaitingPairing = true;
+        else if (this.awaitingPairing) this.onNewPairing();
         this.setPaired(paired);
         if (protocol >= 2) {
           this.flushActivity();
@@ -626,8 +693,10 @@ export class AgentService {
         this.emit();
       },
       onActivityAck: (ids) => this.onActivityAck(ids),
+      onUnlock: (message) => void this.handleUnlock(message),
       onPaired: (name) => {
         this.deviceName = name;
+        this.onNewPairing();
         this.setPaired(true);
         this.emit();
       },
@@ -645,6 +714,25 @@ export class AgentService {
     this.stopMediaWatch();
     this.connection?.stop();
     this.connection = null;
+  }
+
+  private onNewPairing(): void {
+    this.awaitingPairing = false;
+    void this.passcode.markRequired().catch((err: unknown) => this.options.logger.warn(`Could not save the passcode state: ${describeError(err)}`));
+  }
+
+  private async handleUnlock(message: UnlockMessage): Promise<void> {
+    const deviceId = this.credentials?.deviceId;
+    if (!deviceId) return;
+    let answer: UnlockAnswer;
+    try {
+      answer = await this.passcode.unlock(message.request, message.origin, deviceId);
+    } catch (err) {
+      this.options.logger.error(`Unlock check failed: ${describeError(err)}`);
+      answer = { outcome: 'invalid' };
+    }
+    if (answer.outcome === 'ok') this.options.logger.info('A phone unlocked this PC with the passcode');
+    this.connection?.send({ type: 'unlock_result', requestId: message.requestId, ...answer });
   }
 
   private setPaired(paired: boolean): void {
@@ -669,7 +757,11 @@ export class AgentService {
     const parsed = parseCommandRequest(message.command);
     const expiresAt = Date.parse(message.expiresAt);
     let outcome: ExecutionOutcome;
-    if (!parsed.ok) {
+    // v2 passcode: checked before anything else, so a locked PC runs nothing at all.
+    const gate = this.passcode.gate(message.auth);
+    if (!gate.ok) {
+      outcome = { success: false, error: gate.reason };
+    } else if (!parsed.ok) {
       outcome = { success: false, error: `Rejected an invalid command: ${parsed.error}` };
     } else if (Number.isFinite(expiresAt) && Date.now() > expiresAt + LATE_TOLERANCE_MS) {
       outcome = {

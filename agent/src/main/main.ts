@@ -23,6 +23,7 @@ import { ElectronUi } from './electronUi.ts';
 import { fileSink } from './fileLog.ts';
 import { registerIpc } from './ipc.ts';
 import { SettingsStore } from './settings.ts';
+import { PasscodeFile } from './passcodeFile.ts';
 import { FileStateStore } from './stateFile.ts';
 import { AppTray } from './tray.ts';
 import { createMainWindow } from './windows.ts';
@@ -93,6 +94,7 @@ async function start(): Promise<void> {
     logger,
     runner: createProcessRunner(),
     stateStore: new FileStateStore(path.join(userData, 'state.json'), logger),
+    passcodeStore: new PasscodeFile(userData, logger),
     paused: settings.get().paused,
     onPausedChange: (paused) => settings.update({ paused }),
     onPaired: (name) => {
@@ -171,6 +173,21 @@ async function start(): Promise<void> {
       return normalised;
     },
     openLogs: () => shell.showItemInFolder(logFile),
+    confirmPasscodeReset: async () => {
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const options = {
+        type: 'warning' as const,
+        buttons: ['Reset passcode', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        title: 'PC Remote',
+        message: 'Reset the passcode for this PC?',
+        detail:
+          'The new passcode replaces the old one right away, and every phone has to unlock again with it. This can only be done here, on the PC itself.',
+      };
+      const choice = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+      return choice.response === 0;
+    },
   });
 
   const tray = new AppTray({

@@ -109,7 +109,9 @@ describe('Store', () => {
     const store = new Store();
     store.setDevices([makeDevice()]);
     store.setLive(true);
+    store.setUnlock('dev-1', 'token', Date.now() + 60_000);
     store.reset();
-    expect(store.getState()).toEqual({ devices: {}, devicesLoaded: false, loadError: null, commands: {}, live: false });
+    // Unlock tokens go too: signing out must lock every PC again.
+    expect(store.getState()).toEqual({ devices: {}, devicesLoaded: false, loadError: null, commands: {}, live: false, unlocks: {} });
   });
 });

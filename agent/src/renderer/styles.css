@@ -1226,3 +1226,27 @@ footer {
     opacity: 0.35;
   }
 }
+
+/* ----- passcode ---------------------------------------------------------------------------------- */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.passcode-form input[type='password'] {
+  max-width: 220px;
+  font-size: 18px;
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.warn-text {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.passcode-card .card-title {
+  margin-bottom: 0;
+}

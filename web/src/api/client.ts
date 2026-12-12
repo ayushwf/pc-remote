@@ -18,15 +18,24 @@ import {
   deviceResponseSchema,
   type PublicConfig,
   publicConfigSchema,
+  type Sealed,
+  type UnlockRequest,
+  unlockResponseSchema,
   type UserDto,
 } from '@pc-remote/shared';
 import type { z } from 'zod';
+
+export interface ApiErrorDetails {
+  attemptsLeft?: number;
+  lockedUntil?: string;
+}
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly details: ApiErrorDetails = {},
   ) {
     super(message);
     this.name = 'ApiError';
@@ -177,7 +186,10 @@ export class ApiClient {
     }
     if (!response.ok) {
       const parsed = apiErrorSchema.safeParse(await response.json().catch(() => null));
-      if (parsed.success) throw new ApiError(response.status, parsed.data.error.code, parsed.data.error.message);
+      if (parsed.success) {
+        const { code, message, details } = parsed.data.error;
+        throw new ApiError(response.status, code, message, details ?? {});
+      }
       throw new ApiError(response.status, 'http_error', `Something went wrong (HTTP ${response.status}).`);
     }
     if (!schema || response.status === 204) return undefined as T;
@@ -256,14 +268,26 @@ export class ApiClient {
 
   // ----- commands -------------------------------------------------------------------
 
-  async sendCommand(deviceId: string, command: CommandRequest): Promise<CommandDto> {
+  /** `unlockToken`: from the PC's passcode unlock, when the PC has a passcode. */
+  async sendCommand(deviceId: string, command: CommandRequest, unlockToken?: string): Promise<CommandDto> {
     return (
       await this.request(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: 'POST',
-        body: command,
+        body: unlockToken ? { ...command, unlockToken } : command,
         schema: commandResponseSchema,
       })
     ).command;
+  }
+
+  /** Sends an end-to-end encrypted unlock request; returns the PC's sealed answer. */
+  async unlock(deviceId: string, request: UnlockRequest): Promise<Sealed> {
+    return (
+      await this.request(`/api/devices/${encodeURIComponent(deviceId)}/unlock`, {
+        method: 'POST',
+        body: request,
+        schema: unlockResponseSchema,
+      })
+    ).sealed;
   }
 
   async listCommands(deviceId: string, limit = 20): Promise<CommandDto[]> {
