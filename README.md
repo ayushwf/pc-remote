@@ -1,8 +1,11 @@
 # PC Remote
 
-Control your computer from your phone, from anywhere: shut down (now or later), restart, sleep, lock,
-log off, change the volume, show a message, take a screenshot, open a web page and see live status
-(CPU, RAM, battery, uptime).
+Control your computer from your phone, from anywhere: shut down (now, later or at a set time),
+restart, sleep, lock, log off, control music and videos (with what is playing), close apps, find
+your PC with a loud alert, change the volume and brightness, keep it awake, send text to its
+clipboard, show a message, take a screenshot, open a web page, and see live status (CPU, RAM,
+battery, uptime) and a timeline of what happened on the PC. A passcode that only the PC knows
+protects every command.
 
 Anyone can sign up. Every account has its own PCs, and **nobody can see or control another
 person's PCs**. The server checks that on every request, and tests prove it.
@@ -16,16 +19,67 @@ PC Remote has three parts:
 | **Phone app** | `web/` | An installable web app (PWA, React + Vite). Open it in the phone's browser and add it to the home screen. |
 | Shared | `shared/` | The fixed command list, validation schemas and message types used by all three. |
 
-**Contents:** [How it works](#how-it-works) ·
+**Contents:** [What's new in 2.0](#whats-new-in-20) · [The screens](#the-screens) ·
+[How it works](#how-it-works) ·
 [Local development](#local-development-one-command) · [Tests](#tests) ·
 [Deploy: VPS + Docker + Caddy](#deploy-on-a-vps-with-docker-and-caddy) ·
 [Deploy: Render (free)](#deploy-on-render-free-plan) · [Deploy: Railway](#deploy-on-railway) ·
 [Build the Windows installer](#build-the-windows-installer) ·
+[Upgrading from 1.x](#upgrading-from-1x) ·
 [Getting started (new users)](#getting-started-as-a-new-user) ·
 [Configuration reference](#configuration-reference) · [Security](#security) ·
 [Known limitations](#known-limitations)
 
 ---
+
+## What's new in 2.0
+
+* **A new look** for the phone app and the PC app: dark by default (with a light theme), frosted
+  glass, a blue-to-violet accent, the Inter font, animated gauges and hold-to-confirm buttons for
+  shutdown and restart.
+* **Media**: play/pause, next and previous, with **Now playing** (title, artist, app, album art)
+  from the Windows media session.
+* **Open apps**: see the apps with a window open and **close** one gracefully (like clicking X;
+  system processes can never be closed).
+* **Find my PC**: a loud alert for 10 seconds with a big **Found it** button on the PC.
+* **Brightness** (laptop screens), **keep awake**, and **send text to the PC's clipboard**.
+* **Schedule** a shutdown, restart or sleep for a set time (up to 7 days ahead). The PC keeps the
+  schedule itself, so it runs even if the server or the phone is offline; both show a banner with
+  **Cancel**.
+* **Activity timeline**: start-ups, sign-ins, locks and unlocks, sleep and wake, sign-outs and
+  passcode events, kept for 30 days.
+* **PC passcode** (4-8 digits): kept and checked only on the PC, typed on the phone's keypad and
+  sent end-to-end encrypted, so the server never sees it. An unlock lasts 5 minutes; wrong
+  attempts lock the keypad for longer and longer, and the PC shows a notification.
+* **Browser tabs** (opt-in, read-only): after you switch it on in the PC app, the phone can list
+  the tabs open in Chrome, Edge, Brave and Firefox. The PC announces every view.
+
+Where a PC can't do something (no brightness control on a desktop monitor, a feature of a newer
+version), the phone says "not supported on this PC" or asks to update PC Remote there. PCs still
+running 1.x keep working with everything they had.
+
+## The screens
+
+* **Phone, My PCs:** a card per PC with its system icon, name, online or offline (and when it was
+  last seen), and CPU and RAM at a glance.
+* **Phone, a PC:** live gauges for CPU, RAM and battery, uptime, and banners for dry-run, paused or a
+  scheduled action. Below: **Power** (hold Shut down or Restart to confirm, optionally in 1, 5 or
+  30 minutes; tap Sleep or Lock; Log off; Cancel; **Schedule for later** with a date and time),
+  **Media** (now playing with album art and controls, volume), **Apps** (open apps with Close,
+  Browser tabs, open a web page), **Tools** (Find my PC, Screenshot, Status, Keep awake,
+  Brightness, Send to clipboard, Show a message) and **Security** (the activity timeline and the
+  command history). A PC with a passcode shows the status and a keypad instead of the controls
+  until it is unlocked; an **Unlocked 4:59** chip in the top bar counts down and locks again.
+* **Phone, Browser tabs:** the tabs grouped by browser window, the one showing marked; or, while it
+  is off, where to switch it on.
+* **PC app:** sign in; name the PC; **Connect your phone** with a QR code in a glowing card and the
+  6-digit code; **Choose a passcode** right after pairing; then the home screen with the status,
+  banners (scheduled action with Cancel, paused, passcode suggestion), the **Passcode** card
+  (change, forgot), **Settings** (pause, keep awake, browser tabs, start with the computer, theme)
+  and recent activity.
+* **PC notices:** the 10-second countdown ring with Cancel and Now; the message window; the Find my
+  PC alert with **Found it**; the tray icon with a status dot (and an eye while browser tabs can be
+  viewed).
 
 ## How it works
 
@@ -60,6 +114,10 @@ sequenceDiagram
 If the PC is offline and the command can't be delivered within 60 seconds, it is marked
 **expired** and never runs later. A shutdown sent at night therefore can't fire the next morning.
 Shutdown, restart and log off show a 10-second notice with **Cancel** on the PC before they run.
+
+With a passcode, the phone first unlocks the PC: it encrypts the passcode for the PC's own key and
+the server only passes the sealed message on. The PC checks it and returns a 5-minute token, sealed
+for that phone, which then goes with every command.
 
 Protocol details, the data model and the command lifecycle are in [PLAN.md](PLAN.md). Choices
 the original spec left open are in [DECISIONS.md](DECISIONS.md).
@@ -102,10 +160,12 @@ Then:
 (the real PC-app core in dry-run mode, unable to start any program) can then pair with it:
 
 ```bash
-npm run agent:sim -- --email you@example.com --password "at least 8 chars" --signup --name "Test PC"
+npm run agent:sim -- --email you@example.com --password "at least 8 chars" --signup --name "Test PC" --passcode 2580 --tabs
 ```
 
-It prints a pairing code; leave out `--signup` if the account already exists.
+It prints a pairing code; leave out `--signup` if the account already exists. A newly paired PC
+needs a passcode before it accepts commands, so `--passcode` sets one (the phone asks for it);
+`--tabs` lets the phone view a simulated list of browser tabs.
 
 **Trying it on your phone before deploying.** The dev server only listens on this computer. To reach
 it from a phone on the same Wi-Fi, start the server with `HOST=0.0.0.0`, a `JWT_SECRET` of 32+
@@ -153,16 +213,22 @@ npm test            # unit and component tests of every package, then the end-to
   token rotation and reuse detection, logout and logout-everywhere, pairing (valid, expired, reused,
   wrong, rate-limited), **cross-user isolation** (user A cannot see, pair, rename, unpair or
   command user B's PCs), the command lifecycle including the 60-second expiry, input validation,
-  revocation disconnecting the PC, configuration.
+  revocation disconnecting the PC, configuration; v2 feature checks, the unlock relay (and that
+  the server never sees the passcode), tokens never stored, clipboard and tab privacy, the
+  timeline and v1 compatibility.
 * **PC app** (Vitest): each platform's command mapper with a mocked process runner, asserting the
   exact program and arguments; parameter validation; dry-run behaviour; reconnection with backoff;
-  heartbeats; the power-action notice.
+  heartbeats; the power-action notice; v2 commands, schedules, the passcode (argon2id, lockout,
+  tokens bound to session, user and PC, replays), browser tabs rules and protocol negotiation.
 * **Phone app** (Vitest + Testing Library): sign-in and sign-up, pairing, the dashboard, the device
   screen, confirmation dialogs, settings, live updates.
 * **End-to-end** (`npm run test:e2e`): starts the real server and a simulated dry-run PC, then acts
-  as two phones. It signs up, pairs, sends **every command type** and checks the results, plus
-  validation, isolation, offline expiry, pause, rename, unpair and the audit log (65 checks). Its
-  process runner refuses to start any program, so nothing runs on the test machine.
+  as two phones. It signs up, pairs, sets the passcode and unlocks, sends **every command type**
+  and checks the results, plus validation, isolation, the timeline, now playing, offline expiry,
+  pause, the browser-tabs opt-in rules, wrong passcodes and the lockout, tokens from another
+  session or user, the passcode reset, a search for the passcode on the server, rename, unpair and
+  the audit log (108 checks). Its process runner refuses to start any program, so nothing runs on
+  the test machine.
 
 The end-to-end test can also run against a production-style server and PostgreSQL:
 `E2E_SERVER=bundle` runs `server/dist/index.js` (after `npm run build -w @pc-remote/server`),
@@ -289,7 +355,7 @@ $env:PCREMOTE_SERVER_URL = "https://remote.example.com"
 npm run agent:dist:win
 ```
 
-The installer is written to **`agent/release/PC-Remote-Setup-1.0.0.exe`**. `PCREMOTE_SERVER_URL`
+The installer is written to **`agent/release/PC-Remote-Setup-2.0.0.exe`**. `PCREMOTE_SERVER_URL`
 becomes the default server address in the app, and users can still change it there. Without it,
 the build defaults to `http://localhost:8080` and prints a warning.
 
@@ -321,6 +387,17 @@ the build defaults to `http://localhost:8080` and prints a warning.
 
 ---
 
+## Upgrading from 1.x
+
+1. **Server first.** Deploy 2.0 as usual (on Render, pushing to `main` does it). The database
+   migration runs automatically on start and only adds columns and a table: accounts, paired PCs
+   and the command history stay as they are.
+2. **Phones** pick up the new app by themselves (it is a PWA): reopen it, or pull to refresh.
+3. **PCs:** run `PC-Remote-Setup-2.0.0.exe` over the old version. The PC stays signed in and
+   paired. PC Remote then suggests a passcode (recommended); until you set one, the PC keeps
+   working as before. PCs that are not updated yet keep working with the 1.x features, and the
+   phone shows "needs the newest PC Remote" for the new ones.
+
 ## Getting started as a new user
 
 1. **On your phone**, open your PC Remote address (for example `https://remote.example.com`) and
@@ -335,7 +412,8 @@ the build defaults to `http://localhost:8080` and prints a warning.
 5. The PC shows **Connect your phone**, with a QR code and a 6-digit code that is valid for 5
    minutes (**New code** makes another).
 6. On the phone, tap **Pair a PC**. Either **Scan QR code** or type the 6 digits. The PC shows
-   **Paired ✓** and moves to the system tray.
+   **Paired ✓**, then asks you to **choose a passcode** (4-8 digits). It is stored only on the PC;
+   the phone asks for it before it can control the PC, and an unlock lasts 5 minutes.
 7. Tap your PC on the phone to control it:
    * Shut down (now, or in 1, 5 or 30 minutes), restart and log off ask you to confirm. The PC then
      shows a 10-second notice in which anyone at the PC can press **Cancel**.
@@ -349,6 +427,10 @@ the build defaults to `http://localhost:8080` and prints a warning.
    window.
 9. **In the phone app's settings** you can rename or unpair a PC, log out, and **log out of all
    sessions** if you lose a phone.
+10. **Forgot the passcode?** Reset it in PC Remote on the PC (Passcode → Forgot passcode?). It can
+    only be changed or reset there, never from the phone.
+11. **Browser tabs** stay off until you switch them on in PC Remote on the PC (Settings). While on,
+    the tray icon shows an eye and the PC shows a notification each time the tabs are viewed.
 
 You can pair several PCs. Each appears on the dashboard with a live online/offline status.
 
@@ -431,8 +513,25 @@ Docker Compose itself reads three values from `.env` (see
   when a new one is made.
 * **Rate limits** apply to sign-up, login, pairing and commands. Strict security headers (CSP,
   HSTS, frame protection) are sent, and CORS and WebSocket origins are locked to `WEB_ORIGIN`.
-* **Audit log:** who sent which command to which PC, when, and the result, plus sign-ins, pairing
-  and revocations.
+* **Audit log:** who sent which command to which PC, when, and the result, plus sign-ins, pairing,
+  revocations and passcode unlock attempts (outcome only).
+* **PC passcode (2.0):** set, stored (argon2id hash in a file encrypted with the OS key store) and
+  checked **only on the PC**. The phone encrypts it end-to-end for the PC's key (ECDH P-256, HKDF,
+  AES-256-GCM); the server relays ciphertext and never sees, stores or logs the passcode or a hash
+  of it (tests search every table and the full server log). A correct passcode returns a 5-minute
+  token bound to that PC, user and phone session; every command must carry it, and the PC refuses
+  commands without one. Five wrong attempts lock the keypad for 5 minutes, then 15 minutes, 1, 4
+  and 24 hours, enforced on the PC with a notification each time. Changing or resetting it is only
+  possible in the PC app, and revokes every unlock. The phone remembers each PC's key and warns if
+  it changes; both screens show the same security code to compare.
+* **Browser tabs (2.0):** off by default, switched on only in the PC app after a confirmation (the
+  phone has no way to do it), needs a passcode, read-only, announced on the PC every time, and the
+  titles are never stored on the server.
+* **Sensitive data is not kept:** clipboard text is removed from the command as soon as it has
+  finished (the audit log only records its length), tab titles are never stored, and activity
+  events are deleted after 30 days.
+* **Open apps:** the PC closes only apps that are in its current window list (same process id and
+  name), only by asking them to close, and never protected system processes.
 * **Secrets** come only from environment variables. `.env` files are git-ignored and never copied
   into the Docker image.
 
@@ -459,5 +558,15 @@ Docker Compose itself reads three values from `.env` (see
   `xdg-open`). Without a desktop keyring the sign-in is not remembered after a restart.
 * **QR scanning needs HTTPS** (the camera). Over plain HTTP, type the 6-digit code.
 * **Screenshots** are stored in the database for 24 hours.
+* **2.0 features by system:** "Now playing" and browser tabs are Windows features (now playing
+  also works on Linux with `playerctl`). On macOS, media controls work with Spotify and Music only.
+  Brightness works on built-in laptop screens (WMI on Windows, `brightnessctl` on Linux), not on
+  most desktop monitors. Open apps uses `wmctrl` on Linux.
+* **Browser tabs are best effort:** they are read from the browsers' tab strips with UI Automation;
+  if that is not possible, each window shows only its current tab (the window title).
+* **Timeline gaps:** with Windows Fast Startup a "shut down" PC is hibernated, so it may not record
+  a new start-up (sign-in and unlock still appear). Events from a PC that was offline arrive when it
+  reconnects.
+* **Find my PC** plays the alert only while the PC is awake and signed in.
 * **Login rate limits are per IP address**, so `TRUST_PROXY` must match your proxy setup or limits
   may see the proxy's address instead of the client's.

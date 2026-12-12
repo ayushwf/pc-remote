@@ -108,6 +108,22 @@ Choices the spec left open, and why. Newest at the bottom of each section.
 - **How the tabs are read (Windows, best effort):** a fixed, read-only PowerShell script uses UI Automation (the accessibility API screen readers use) to read the tab strips of Chrome, Edge, Brave and Firefox windows: tab titles and which tab is showing, no URLs. A window whose tabs cannot be read is listed with its window title, and if UI Automation finds nothing the script falls back to each browser's main window title. The phone labels the list as best effort and says when only titles were available. macOS and Linux report the feature as not supported. On the development PC no browser window was open, so the script was checked to run and return an empty list, and the tab-strip reading is covered by parser tests; the window-title fallback uses the same mechanism as Open apps, which was checked live.
 - **Never stored.** Tab titles are browsing history: the server passes them to the phone live and stores only `{ count, redacted: true }` in the command row; the audit log records only the command type. Reopening the history on the phone says the list is not kept and offers to refresh it. Dry-run returns a fixed sample list and never reads the real browsers.
 
+## Shipping 2.0 (phase 5)
+
+- **One version for everything:** all five packages, `/api/health` and the installer
+  (`PC-Remote-Setup-2.0.0.exe`) say 2.0.0. The phone app does not need to match the PC app: each
+  PC reports its features, and the phone adapts.
+- **Upgrade order:** server first (its migration is additive, so v1 phones and PCs keep working
+  against it), then phones (the PWA updates itself), then PCs (the installer upgrades in place;
+  credentials, pairing and settings are kept). A PC paired before 2.0 is not forced to set a
+  passcode; one paired with 2.0 is.
+- **E2E coverage:** every command type including the v2 ones, the passcode flow (required after
+  pairing, wrong passcode, lockout, reset, tokens from another session or user, the passcode never
+  on the server) and the browser-tabs opt-in rules run against the real server with a dry-run PC.
+  The suite was also run against PostgreSQL (`prisma dev`), with the v2 schema.
+- **The simulated PC** (`npm run agent:sim`) got `--passcode` and `--tabs`, because a newly paired
+  PC refuses commands until it has a passcode.
+
 ## Desktop agent
 
 - Auto-start is offered only for packaged builds; dev builds use a separate user-data folder.

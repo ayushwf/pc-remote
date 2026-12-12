@@ -12,7 +12,7 @@ export const IS_PRODUCTION_BUILD: boolean =
 export const DEFAULT_SERVER_URL: string =
   typeof __PCREMOTE_DEFAULT_SERVER_URL__ !== 'undefined' ? __PCREMOTE_DEFAULT_SERVER_URL__ : 'http://localhost:8080';
 
-export const AGENT_VERSION: string = typeof __PCREMOTE_VERSION__ !== 'undefined' ? __PCREMOTE_VERSION__ : '1.0.0-dev';
+export const AGENT_VERSION: string = typeof __PCREMOTE_VERSION__ !== 'undefined' ? __PCREMOTE_VERSION__ : '2.0.0-dev';
 
 /**
  * Decides whether commands are only logged (dry-run) or really executed.

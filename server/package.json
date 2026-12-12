@@ -1,6 +1,6 @@
 {
   "name": "@pc-remote/server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "PC Remote relay server: accounts, device pairing and command relay.",
   "type": "module",
@@ -22,7 +22,7 @@
     "@fastify/helmet": "13.2.1",
     "@fastify/rate-limit": "11.3.0",
     "@fastify/static": "11.0.0",
-    "@pc-remote/shared": "1.0.0",
+    "@pc-remote/shared": "2.0.0",
     "@prisma/adapter-better-sqlite3": "7.10.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
