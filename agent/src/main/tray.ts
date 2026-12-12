@@ -6,6 +6,7 @@ export interface TrayActions {
   open(): void;
   setPaused(paused: boolean): void;
   setKeepAwake(enabled: boolean): void;
+  setTabsSharing(enabled: boolean): void;
   cancelShutdown(): void;
   signOut(): void;
   quit(): void;
@@ -44,6 +45,8 @@ const SCHEDULED_LABEL = { shutdown: 'shutdown', restart: 'restart', sleep: 'slee
 export class AppTray {
   private readonly tray: Tray;
   private readonly icons: Record<TrayStatus, NativeImage>;
+  /** Same icons with an eye marker: browser tabs can be viewed from the phone. */
+  private readonly tabsIcons: Record<TrayStatus, NativeImage>;
   private last: AgentSnapshot | null = null;
 
   constructor(private readonly actions: TrayActions) {
@@ -52,11 +55,19 @@ export class AppTray {
       const template = nativeImage.createFromPath(paths.trayIcon('trayTemplate.png'));
       template.setTemplateImage(true);
       this.icons = { online: template, offline: template, paused: template };
+      const tabs = nativeImage.createFromPath(paths.trayIcon('trayTemplate-tabs.png'));
+      tabs.setTemplateImage(true);
+      this.tabsIcons = { online: tabs, offline: tabs, paused: tabs };
     } else {
       this.icons = {
         online: nativeImage.createFromPath(paths.trayIcon('tray-online.png')),
         offline: nativeImage.createFromPath(paths.trayIcon('tray-offline.png')),
         paused: nativeImage.createFromPath(paths.trayIcon('tray-paused.png')),
+      };
+      this.tabsIcons = {
+        online: nativeImage.createFromPath(paths.trayIcon('tray-online-tabs.png')),
+        offline: nativeImage.createFromPath(paths.trayIcon('tray-offline-tabs.png')),
+        paused: nativeImage.createFromPath(paths.trayIcon('tray-paused-tabs.png')),
       };
     }
     this.tray = new Tray(this.icons.offline);
@@ -70,8 +81,8 @@ export class AppTray {
     if (!snapshot) return;
     this.last = snapshot;
     const status = statusLabel(snapshot);
-    this.tray.setImage(this.icons[trayStatus(snapshot)]);
-    this.tray.setToolTip(`PC Remote: ${status}`);
+    this.tray.setImage((snapshot.tabsSharing ? this.tabsIcons : this.icons)[trayStatus(snapshot)]);
+    this.tray.setToolTip(`PC Remote: ${status}${snapshot.tabsSharing ? ' · your phone can view browser tabs' : ''}`);
     const ready = snapshot.phase === 'ready';
     const menu = Menu.buildFromTemplate([
       { label: `PC Remote: ${status}`, enabled: false },
@@ -93,6 +104,16 @@ export class AppTray {
               type: 'checkbox' as const,
               checked: snapshot.keepAwake,
               click: (item: Electron.MenuItem) => this.actions.setKeepAwake(item.checked),
+            },
+          ]
+        : []),
+      ...(snapshot.tabsSharing || (snapshot.features.includes('browser_tabs') && snapshot.passcode.set)
+        ? [
+            {
+              label: 'Phone can view browser tabs',
+              type: 'checkbox' as const,
+              checked: snapshot.tabsSharing,
+              click: (item: Electron.MenuItem) => this.actions.setTabsSharing(item.checked),
             },
           ]
         : []),

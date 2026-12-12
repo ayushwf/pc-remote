@@ -118,6 +118,7 @@ export class Store {
           ...(message.scheduled !== undefined ? { scheduled: message.scheduled } : {}),
           ...(message.passcode !== undefined ? { passcode: message.passcode } : {}),
           ...(message.unlockKey !== undefined ? { unlockKey: message.unlockKey } : {}),
+          ...(message.tabsSharing !== undefined ? { tabsSharing: message.tabsSharing } : {}),
           // Nothing plays on a PC that went offline.
           ...(message.online ? {} : { nowPlaying: null }),
         });

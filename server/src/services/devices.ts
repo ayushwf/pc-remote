@@ -176,6 +176,7 @@ export class DeviceService {
       scheduled?: ScheduledState | null;
       passcode?: PasscodeState;
       unlockKey?: string | null;
+      tabsSharing?: boolean;
     },
   ): Promise<void> {
     const device = await this.db.device.findUnique({ where: { id: deviceId }, select: { state: true } });
@@ -185,6 +186,7 @@ export class DeviceService {
     if (data.scheduled !== undefined) state.scheduled = data.scheduled;
     if (data.passcode !== undefined) state.passcode = data.passcode;
     if (data.unlockKey !== undefined) state.unlockKey = data.unlockKey;
+    if (data.tabsSharing !== undefined) state.tabsSharing = data.tabsSharing;
     await this.db.device.updateMany({
       where: { id: deviceId, revoked: false },
       data: {
@@ -203,7 +205,8 @@ export class DeviceService {
     let scheduled = live.scheduled;
     let passcode = live.passcode;
     let unlockKey = live.unlockKey;
-    if (!live.online || passcode === undefined) {
+    let tabsSharing = live.tabsSharing;
+    if (!live.online || passcode === undefined || tabsSharing === undefined) {
       const device = await this.db.device.findUnique({
         where: { id: deviceId },
         select: { lastSeenAt: true, features: true, state: true },
@@ -217,6 +220,7 @@ export class DeviceService {
       }
       if (passcode === undefined) passcode = stored.passcode;
       if (unlockKey === undefined) unlockKey = stored.unlockKey;
+      if (tabsSharing === undefined) tabsSharing = stored.tabsSharing;
     }
     this.hub.broadcastToUser(userId, {
       type: 'device_status',
@@ -231,6 +235,7 @@ export class DeviceService {
       scheduled: scheduled ? { action: scheduled.action, at: new Date(scheduled.at).toISOString() } : null,
       passcode: passcodeDto(passcode ?? null),
       unlockKey: unlockKey ?? null,
+      tabsSharing: tabsSharing ?? false,
     });
   }
 

@@ -132,6 +132,8 @@ export function commandOutcome(command: CommandDto): string {
       return 'Status received';
     case 'apps':
       return `${result.apps.length} open app${result.apps.length === 1 ? '' : 's'}`;
+    case 'tabs':
+      return `${result.count} browser tab${result.count === 1 ? '' : 's'} shown (not kept)`;
     default:
       return result.message;
   }

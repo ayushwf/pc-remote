@@ -10,10 +10,12 @@ export const persistedStateSchema = z.object({
   keepAwake: z.boolean().default(false),
   /** Oldest first; capped so a PC that is offline for weeks cannot grow it without limit. */
   activity: z.array(activityEventSchema).max(500).default([]),
+  /** Viewing open browser tabs from the phone (only ever switched on in the PC app). */
+  tabsSharing: z.boolean().default(false),
 });
 export type PersistedAgentState = z.infer<typeof persistedStateSchema>;
 
-export const EMPTY_STATE: PersistedAgentState = { scheduled: null, keepAwake: false, activity: [] };
+export const EMPTY_STATE: PersistedAgentState = { scheduled: null, keepAwake: false, activity: [], tabsSharing: false };
 
 export interface AgentStateStore {
   load(): Promise<PersistedAgentState>;

@@ -137,3 +137,10 @@ export function scheduleTimeError(atMs: number, nowMs: number, leadSeconds = SCH
   if (atMs > nowMs + SCHEDULE_MAX_DAYS * 86_400_000) return `Pick a time within the next ${SCHEDULE_MAX_DAYS} days.`;
   return null;
 }
+
+// ----- browser tabs ---------------------------------------------------------------------------
+
+/** Refusals for "Show browser tabs" (opt-in on the PC itself). */
+export const TABS_OFF_MESSAGE =
+  'Browser tabs are turned off on this PC. They can only be turned on in PC Remote on the PC (Settings, Browser tabs).';
+export const TABS_NEED_PASSCODE_MESSAGE = 'Viewing browser tabs needs a passcode on this PC.';

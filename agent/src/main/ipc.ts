@@ -23,6 +23,8 @@ export interface IpcDeps {
   openLogs: () => void;
   /** Native confirmation before "Forgot passcode" replaces the passcode. */
   confirmPasscodeReset: () => Promise<boolean>;
+  /** Switches browser tabs sharing (asks for confirmation before switching it on). */
+  setTabsSharing: (enabled: boolean) => Promise<void>;
 }
 
 const none = z.undefined();
@@ -110,6 +112,11 @@ export function registerIpc(deps: IpcDeps): void {
   handle('agent:reset-passcode', passcodeInput, async (passcode) => {
     if (!(await deps.confirmPasscodeReset())) throw new Error('Cancelled.');
     await service.resetPasscode(passcode);
+    return null;
+  });
+  // Browser tabs: only this PC's own window (or tray) can switch it on, after a confirmation.
+  handle('agent:set-tabs-sharing', z.boolean(), async (enabled) => {
+    await deps.setTabsSharing(enabled);
     return null;
   });
   handle('agent:set-auto-start', z.boolean(), (enabled) => {

@@ -31,6 +31,7 @@ import {
   AppWindow,
   CalendarClock,
   CalendarX,
+  ChevronRight,
   ClipboardPaste,
   Coffee,
   Disc3,
@@ -55,6 +56,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorMessage, Spinner } from '../components/common.tsx';
 import { HoldButton } from '../components/HoldButton.tsx';
@@ -384,6 +386,28 @@ export function OpenApps({
         }}
       />
     </div>
+  );
+}
+
+/** Link to the read-only "Browser tabs" view, with its state. */
+export function BrowserTabsLink({ device }: { device: DeviceDto }) {
+  const state = availability(device, 'browser_tabs');
+  if (state !== 'ok') return <FeatureNote state={state} what="Browser tabs" />;
+  return (
+    <Link to={`/devices/${device.id}/tabs`} className="link-row" data-haptic>
+      <span className="switch-icon" aria-hidden="true">
+        <PanelsTopLeft size={20} />
+      </span>
+      <span className="switch-text">
+        <strong>Browser tabs</strong>
+        <span>
+          {device.tabsSharing
+            ? 'See the tabs open on this PC (read-only, needs the passcode).'
+            : 'Off. It can only be turned on in PC Remote on the PC.'}
+        </span>
+      </span>
+      <ChevronRight size={18} aria-hidden="true" className="muted" />
+    </Link>
   );
 }
 

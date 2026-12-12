@@ -41,6 +41,8 @@ export interface AgentSnapshot {
   passcode: { set: boolean; required: boolean; lockedUntil: number | null };
   /** Short code of this PC's unlock key, shown on the phone too (to compare). */
   securityCode: string | null;
+  /** Open browser tabs can be viewed from the phone (switched on here only). */
+  tabsSharing: boolean;
   pendingNotice: PowerAction | null;
   credentialsPersisted: boolean;
   /** One-off explanation shown on the sign-in screen (e.g. "this PC was unpaired"). */
@@ -95,6 +97,8 @@ export interface PcRemoteApi {
   setPasscode(passcode: string, current?: string): Promise<IpcResult>;
   /** "Forgot passcode": sets a new one without the old one (asks for confirmation first). */
   resetPasscode(passcode: string): Promise<IpcResult>;
+  /** Allow viewing open browser tabs from the phone (asks for confirmation when turning on). */
+  setTabsSharing(enabled: boolean): Promise<IpcResult>;
   setAutoStart(enabled: boolean): Promise<IpcResult>;
   setTheme(theme: UiTheme): Promise<IpcResult>;
   setServerUrl(url: string): Promise<IpcResult<string>>;

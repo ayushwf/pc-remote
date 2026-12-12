@@ -910,10 +910,12 @@ async function run(): Promise<void> {
       return resultMessage(c);
     });
 
-    await check(`all ${COMMAND_TYPES.length} command types were exercised`, () => {
-      const missing = COMMAND_TYPES.filter((type) => !sentTypes.has(type));
+    // list_tabs is opt-in on the PC: it is covered in the "Browser tabs" section below.
+    const optIn: CommandType[] = ['list_tabs'];
+    await check(`all ${COMMAND_TYPES.length - optIn.length} always-available command types were exercised`, () => {
+      const missing = COMMAND_TYPES.filter((type) => !sentTypes.has(type) && !optIn.includes(type));
       assertEqual(missing, [], 'command types not covered');
-      return `${sentTypes.size}/${COMMAND_TYPES.length}`;
+      return `${sentTypes.size}/${COMMAND_TYPES.length - optIn.length} (+ list_tabs below)`;
     });
     await check('the phone history lists every command with its final status', async () => {
       const history = await alice.call('GET', `/api/devices/${deviceId}/commands?limit=50`, undefined, commandListResponseSchema);
@@ -931,7 +933,7 @@ async function run(): Promise<void> {
     await check('the PC reports its features; the phone sees them', async () => {
       const list = await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema);
       const features = list.data?.devices[0]?.features ?? [];
-      const expected = FEATURES.filter((f) => f !== 'browser_tabs');
+      const expected = [...FEATURES];
       assertEqual([...features].sort(), [...expected].sort(), 'features');
       return features.join(', ');
     });
@@ -1074,6 +1076,45 @@ async function run(): Promise<void> {
       const after = await alice.call('GET', `/api/commands/${expiredId}`, undefined, commandResponseSchema);
       assertEqual(after.data?.command.status, 'expired', 'status');
       return 'still expired, never delivered';
+    });
+
+    section('Browser tabs (v2): opt-in on the PC only, read-only, never stored');
+    const tabsSharingOnPhone = async () => (await alice.call('GET', '/api/devices', undefined, deviceListResponseSchema)).data?.devices[0]?.tabsSharing;
+    await check('viewing tabs is refused while sharing is off (the default)', async () => {
+      assertEqual(await tabsSharingOnPhone(), false, 'tabsSharing');
+      const refused = await alice.send(deviceId, 'list_tabs');
+      assertEqual([refused.status, refused.errorCode], [409, 'tabs_off'], 'list_tabs while off');
+      return undefined;
+    });
+    await check('the phone cannot turn it on (no command, endpoint or field does it)', async () => {
+      assertEqual((await alice.send(deviceId, 'enable_tabs', { enabled: true })).status, 400, 'made-up command');
+      assertEqual((await alice.call('PATCH', `/api/devices/${deviceId}`, { tabsSharing: true })).status, 400, 'PATCH device');
+      assertEqual((await alice.call('POST', `/api/devices/${deviceId}/tabs`, { enabled: true })).status, 404, 'made-up endpoint');
+      assertEqual(await tabsSharingOnPhone(), false, 'tabsSharing after the attempts');
+      return undefined;
+    });
+    await check('switched on in the PC app, the phone sees the tabs (dry run) and the PC announces each view', async () => {
+      agent.setTabsSharing(true);
+      for (let i = 0; i < 30 && !(await tabsSharingOnPhone()); i += 1) await delay(100);
+      const sent = await alice.send(deviceId, 'list_tabs');
+      assertEqual(sent.status, 202, 'list_tabs');
+      const final = await aliceLive.final(sent.data?.command.id ?? '');
+      assert(final.result?.kind === 'tabs', `not a tabs result: ${final.error ?? ''}`);
+      assertEqual([final.result.count, final.result.windows.length], [4, 2], 'tabs/windows');
+      assert(pc.ui.notifications.some((n) => n.startsWith('Open tabs were viewed from your phone')), 'no notification on the PC');
+      const stored = await alice.call('GET', `/api/commands/${sent.data?.command.id ?? ''}`, undefined, commandResponseSchema);
+      const kept = stored.data?.command.result;
+      assert(kept?.kind === 'tabs' && kept.redacted === true && kept.windows.length === 0, 'the server kept the tab titles');
+      const [rows = []] = await queryDatabase(databaseUrl, ['SELECT result FROM "Command" WHERE type = \'list_tabs\'']);
+      assert(!JSON.stringify(rows).includes('Simple tomato pasta'), 'a tab title is in the database');
+      return `${final.result.count} tabs in ${final.result.windows.length} windows; the server kept only the count`;
+    });
+    await check('switched off again on the PC, viewing is refused', async () => {
+      agent.setTabsSharing(false);
+      for (let i = 0; i < 30 && (await tabsSharingOnPhone()); i += 1) await delay(100);
+      const refused = await alice.send(deviceId, 'list_tabs');
+      assertEqual([refused.status, refused.errorCode], [409, 'tabs_off'], 'list_tabs after turning it off');
+      return undefined;
     });
 
     section('Passcode (v2): tokens, lockout, reset, and what the server sees');

@@ -21,13 +21,15 @@ import {
   type CommandType,
   SCREENSHOT_MAX_BYTES,
   scheduleTimeError,
+  TABS_NEED_PASSCODE_MESSAGE,
+  TABS_OFF_MESSAGE,
 } from '@pc-remote/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../config.ts';
 import type { Db } from '../db.ts';
 import type { Command } from '../generated/prisma/client.ts';
 import type { Clock } from '../lib/clock.ts';
-import { notFound, notSupported, passcodeNotSet, unlockRequired, validationError } from '../lib/errors.ts';
+import { HttpError, notFound, notSupported, passcodeNotSet, unlockRequired, validationError } from '../lib/errors.ts';
 import type { Hub } from '../ws/hub.ts';
 import type { ActivityService } from './activity.ts';
 import type { AuditService } from './audit.ts';
@@ -62,10 +64,11 @@ const ALLOWED_RESULT_KINDS: Record<CommandType, readonly AgentCommandResult['kin
   keep_awake: ['keep_awake', 'message'],
   clipboard_set: ['message'],
   schedule_action: ['scheduled', 'message'],
+  list_tabs: ['tabs'],
 };
 
 /** Commands whose success is meaningless without a result payload. */
-const RESULT_REQUIRED: ReadonlySet<CommandType> = new Set(['screenshot', 'system_status', 'list_apps']);
+const RESULT_REQUIRED: ReadonlySet<CommandType> = new Set(['screenshot', 'system_status', 'list_apps', 'list_tabs']);
 
 /**
  * Clipboard text can be sensitive (people send passwords to their own PC): it is never written
@@ -161,6 +164,12 @@ export class CommandService {
     const passcode = live.passcode === undefined ? parseStoredState(device.state).passcode : live.passcode;
     if (passcode?.set && !sender.token) throw unlockRequired();
     if (passcode && !passcode.set && passcode.required) throw passcodeNotSet();
+    if (request.type === 'list_tabs') {
+      // Opt-in on the PC only, and never without a passcode (the PC checks this too).
+      const stored = parseStoredState(device.state);
+      if (!(live.tabsSharing ?? stored.tabsSharing)) throw new HttpError(409, 'tabs_off', TABS_OFF_MESSAGE);
+      if (!passcode?.set) throw new HttpError(409, 'passcode_not_set', TABS_NEED_PASSCODE_MESSAGE);
+    }
 
     // v2 commands only go to PCs that support them (a v1 PC would reject them anyway).
     const required = COMMAND_FEATURE[request.type];
@@ -271,6 +280,8 @@ export class CommandService {
     let status: 'succeeded' | 'failed' = message.success ? 'succeeded' : 'failed';
     let error: string | null = message.success ? null : (message.error ?? 'The command failed on the PC');
     let stored: CommandResult | null = null;
+    /** A result shown live but stored only in part (browser tabs). */
+    let live: CommandResult | null = null;
     let screenshot: { mime: string; width: number; height: number; data: Buffer } | null = null;
 
     if (message.success) {
@@ -298,6 +309,10 @@ export class CommandService {
             sizeBytes: data.length,
           };
         }
+      } else if (result.kind === 'tabs') {
+        // Tab titles are browsing history: they go to the phone live and are never stored.
+        live = result;
+        stored = { kind: 'tabs', method: result.method, windows: [], count: result.count, redacted: true };
       } else {
         stored = result;
       }
@@ -334,7 +349,7 @@ export class CommandService {
 
     this.clearTimer(this.resultTimers, command.id);
     const row = await this.db.command.findUnique({ where: { id: command.id } });
-    if (row) this.publish(row);
+    if (row) this.publish(row, live);
     await this.audit.record({
       action: status === 'succeeded' ? 'command.succeeded' : 'command.failed',
       userId: command.userId,
@@ -480,8 +495,9 @@ export class CommandService {
     if (params !== null) await this.db.command.update({ where: { id: commandId }, data: { params } });
   }
 
-  private publish(command: Command): void {
-    this.hub.broadcastToUser(command.userId, { type: 'command_update', command: toCommandDto(command) });
+  private publish(command: Command, liveResult: CommandResult | null = null): void {
+    const dto = toCommandDto(command);
+    this.hub.broadcastToUser(command.userId, { type: 'command_update', command: liveResult ? { ...dto, result: liveResult } : dto });
   }
 
   private scheduleExpiry(commandId: string, expiresAt: Date): void {

@@ -57,6 +57,7 @@ function setup(options: Setup = {}) {
     features: () => features,
     keepAwake: { get: () => state.keepAwake, set: (enabled) => (state.keepAwake = enabled) },
     media: { get: () => state.nowPlaying, set: (nowPlaying) => (state.nowPlaying = nowPlaying) },
+    tabs: { enabled: () => true, passcodeSet: () => true, onViewed: () => undefined },
   });
   return { executor, runner, calls: mock.calls, ui, state };
 }

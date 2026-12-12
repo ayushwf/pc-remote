@@ -55,6 +55,7 @@ export function makeDevice(overrides: Partial<DeviceDto> = {}): DeviceDto {
     nowPlaying: null,
     passcode: null,
     unlockKey: null,
+    tabsSharing: false,
     ...overrides,
   };
 }

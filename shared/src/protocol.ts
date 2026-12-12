@@ -28,6 +28,8 @@ const agentStateFields = {
   passcode: passcodeStateSchema.optional(),
   /** Public key the phone encrypts unlock requests with. */
   unlockKey: unlockKeySchema.nullable().optional(),
+  /** The owner allowed (on the PC) viewing open browser tabs from the phone. */
+  tabsSharing: z.boolean().optional(),
 };
 
 // ----- Agent -> Server ------------------------------------------------------
@@ -164,6 +166,7 @@ export const deviceStatusEventSchema = z.object({
   scheduled: z.object({ action: z.enum(['shutdown', 'restart', 'sleep']), at: z.string() }).nullable().optional(),
   passcode: devicePasscodeSchema.nullable().optional(),
   unlockKey: z.string().nullable().optional(),
+  tabsSharing: z.boolean().optional(),
 });
 export type DeviceStatusEvent = z.infer<typeof deviceStatusEventSchema>;
 

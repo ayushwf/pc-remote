@@ -8,6 +8,7 @@ import {
   openUnlockReply,
   sealUnlockRequest,
   systemStatsSchema,
+  TABS_OFF_MESSAGE,
   UNLOCK_REQUIRED_MESSAGE,
   unlockGrantSchema,
 } from '@pc-remote/shared';
@@ -163,12 +164,13 @@ describe('agent service with a relay', () => {
       dryRun: true,
       // v2 additions (a v1 server ignores them)
       protocol: 2,
-      features: expect.arrayContaining(['media', 'now_playing', 'apps', 'find_pc', 'brightness', 'keep_awake', 'clipboard', 'schedule', 'activity', 'passcode']),
+      features: expect.arrayContaining(['media', 'now_playing', 'apps', 'find_pc', 'brightness', 'keep_awake', 'clipboard', 'schedule', 'activity', 'passcode', 'browser_tabs']),
       keepAwake: false,
       scheduled: null,
       // Passcode state and the public unlock key, never the passcode or its hash.
       passcode: { set: false, required: false, lockedUntil: null },
       unlockKey: expect.stringMatching(/^[A-Za-z0-9_-]{87}$/),
+      tabsSharing: false,
     });
     const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat');
     expect(heartbeat).toMatchObject({ paused: false, dryRun: true });
@@ -506,5 +508,48 @@ describe('agent service, passcode', () => {
     await v2Auth(relay, true);
     await vi.waitFor(() => expect(service.snapshot().connection).toBe('online'));
     expect(service.snapshot().passcode).toEqual({ set: false, required: false, lockedUntil: null });
+  });
+});
+
+describe('agent service, browser tabs', () => {
+  const ORIGIN = { userId: 'user-1', sessionId: 'session-1' };
+
+  it('can only be switched on with a passcode set, is remembered, and is reported to the server', async () => {
+    const stateStore = new MemoryStateStore();
+    const { relay, service } = await setup({ stateStore });
+    await service.init();
+    expect(() => service.setTabsSharing(true)).toThrow('Set a passcode first');
+    await service.setPasscode('482915');
+    service.setTabsSharing(true);
+    expect(stateStore.current.tabsSharing).toBe(true);
+    const connection = await relay.nextConnection();
+    const auth = await connection.inbox.next((m) => m.type === 'auth');
+    expect(auth.tabsSharing).toBe(true);
+  });
+
+  it('announces every view on the PC and in the timeline', async () => {
+    const { relay, service, ui } = await setup();
+    await service.init();
+    await service.setPasscode('482915');
+    service.setTabsSharing(true);
+    const connection = await relay.nextConnection();
+    const auth = await connection.inbox.next((m) => m.type === 'auth');
+    connection.send({ type: 'auth_ok', deviceId: 'dev-1', name: 'Test PC', paired: true, heartbeatIntervalMs: 60_000, protocol: 2 });
+    const { request, channel } = await sealUnlockRequest(auth.unlockKey as string, 'dev-1', { pin: '482915', ts: Date.now() });
+    connection.send({ type: 'unlock', requestId: 'u-1', origin: ORIGIN, request });
+    const unlocked = await connection.inbox.next((m) => m.type === 'unlock_result');
+    const grant = unlockGrantSchema.parse(await openUnlockReply(channel, unlocked.sealed as { iv: string; ct: string }));
+
+    connection.send({ ...commandMessage('t-1', { type: 'list_tabs', params: {} }), auth: { ...ORIGIN, token: grant.token } });
+    const result = await connection.inbox.next((m) => m.commandId === 't-1');
+    expect(result).toMatchObject({ success: true, result: { kind: 'tabs', count: 4 } });
+    expect(ui.notify).toHaveBeenCalledWith('Open tabs were viewed from your phone', expect.any(String));
+    const activity = await connection.inbox.next((m) => m.type === 'activity' && JSON.stringify(m.events).includes('tabs_viewed'));
+    expect(JSON.stringify(activity.events)).toContain('tabs_enabled');
+
+    // Turned off on the PC: refused, and nothing is announced.
+    service.setTabsSharing(false);
+    connection.send({ ...commandMessage('t-2', { type: 'list_tabs', params: {} }), auth: { ...ORIGIN, token: grant.token } });
+    expect(await connection.inbox.next((m) => m.commandId === 't-2')).toMatchObject({ success: false, error: TABS_OFF_MESSAGE });
   });
 });

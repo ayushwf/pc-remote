@@ -9,7 +9,8 @@
  *   npm run agent:sim -- --email you@example.com            (asks for nothing; reads PCREMOTE_PASSWORD)
  *
  * Options: --server <url> (default http://localhost:8080), --name <PC name>, --signup,
- *          --passcode <4-8 digits> (a newly paired PC needs one before it accepts commands).
+ *          --passcode <4-8 digits> (a newly paired PC needs one before it accepts commands),
+ *          --tabs (let the phone view the simulated browser tabs; needs --passcode).
  * It prints a 6-digit pairing code to enter in the phone app, then stays online until Ctrl+C.
  */
 import os from 'node:os';
@@ -28,6 +29,7 @@ const { values } = parseArgs({
     name: { type: 'string', default: 'Simulated PC' },
     signup: { type: 'boolean', default: false },
     passcode: { type: 'string' },
+    tabs: { type: 'boolean', default: false },
   },
 });
 
@@ -106,6 +108,10 @@ async function main(): Promise<void> {
   if (values.passcode) {
     await agent.setPasscode(values.passcode);
     logger.info(`Passcode set (security code ${agent.snapshot().securityCode ?? '?'}); the phone asks for it before controlling this PC`);
+    if (values.tabs) {
+      agent.setTabsSharing(true);
+      logger.info('Browser tabs: the phone may view the (simulated) open tabs');
+    }
   } else {
     logger.info('No --passcode given: once paired, this PC refuses commands until a passcode is set');
   }

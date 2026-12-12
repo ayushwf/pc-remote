@@ -2,9 +2,17 @@
  * v2 commands: media, open apps, find my PC, brightness, keep-awake, clipboard and actions
  * scheduled for a set time. Live-mode tests use a mock runner, so nothing ever runs for real.
  */
-import { type CommandRequest, type Feature, FEATURES, type NowPlaying, parseCommandRequest } from '@pc-remote/shared';
+import {
+  type CommandRequest,
+  type Feature,
+  FEATURES,
+  type NowPlaying,
+  parseCommandRequest,
+  TABS_NEED_PASSCODE_MESSAGE,
+  TABS_OFF_MESSAGE,
+} from '@pc-remote/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CommandExecutor, DRY_RUN_TRACK, type ScheduledInfo } from '../src/core/executor.ts';
+import { CommandExecutor, DRY_RUN_TABS, DRY_RUN_TRACK, type ScheduledInfo } from '../src/core/executor.ts';
 import { silentLogger } from '../src/core/logger.ts';
 import { createDriver } from '../src/core/platform/index.ts';
 import { windowsPaths } from '../src/core/platform/windows.ts';
@@ -34,6 +42,9 @@ const APPS_JSON = JSON.stringify([
 function windowsLike(call: RecordedCall): RunResult {
   const text = script(call);
   const env = call.options?.env ?? {};
+  if (text.includes('TabItem')) {
+    return { stdout: JSON.stringify({ windows: [{ browser: 'Edge', title: 'Bank - Edge', tabs: [{ title: 'Bank', active: true }] }] }), stderr: '' };
+  }
   if (text.includes('MainWindowHandle') && !env.PCREMOTE_APP_PID) return { stdout: APPS_JSON, stderr: '' };
   if (env.PCREMOTE_BRIGHTNESS) return { stdout: `${env.PCREMOTE_BRIGHTNESS}\r\n`, stderr: '' };
   if (text.includes('WmiMonitorBrightness')) return { stdout: '50\r\n', stderr: '' };
@@ -45,6 +56,7 @@ interface Options {
   ui?: AgentUi;
   features?: readonly Feature[];
   now?: () => number;
+  tabs?: { enabled: boolean; passcodeSet: boolean };
 }
 
 function setup(options: Options = {}) {
@@ -57,6 +69,8 @@ function setup(options: Options = {}) {
   const state = { keepAwake: false, nowPlaying: null as NowPlaying | null };
   const onScheduleChange = vi.fn<(info: ScheduledInfo | null) => void>();
   const onScheduleSkipped = vi.fn<(info: ScheduledInfo) => void>();
+  const onTabsViewed = vi.fn<(count: number) => void>();
+  const tabs = options.tabs ?? { enabled: true, passcodeSet: true };
   const features = options.features ?? FEATURES;
   const executor = new CommandExecutor({
     driver,
@@ -72,8 +86,9 @@ function setup(options: Options = {}) {
     features: () => features,
     keepAwake: { get: () => state.keepAwake, set: (enabled) => (state.keepAwake = enabled) },
     media: { get: () => state.nowPlaying, set: (nowPlaying) => (state.nowPlaying = nowPlaying) },
+    tabs: { enabled: () => tabs.enabled, passcodeSet: () => tabs.passcodeSet, onViewed: onTabsViewed },
   });
-  return { executor, ui, calls: mock.calls, runner: mock.runner, state, onScheduleChange, onScheduleSkipped };
+  return { executor, ui, calls: mock.calls, runner: mock.runner, state, onScheduleChange, onScheduleSkipped, onTabsViewed };
 }
 
 let nextId = 0;
@@ -337,5 +352,37 @@ describe('actions scheduled for a set time', () => {
     expect(outcome.result).toMatchObject({ message: expect.stringContaining('Dry run') });
     await vi.advanceTimersByTimeAsync(3 * 60_000);
     expect(runner.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('browser tabs', () => {
+  it('are refused while sharing is off on the PC, and without a passcode', async () => {
+    const off = setup({ tabs: { enabled: false, passcodeSet: true } });
+    expect(await off.executor.execute(id(), command('list_tabs'))).toEqual({ success: false, error: TABS_OFF_MESSAGE });
+    const noPasscode = setup({ tabs: { enabled: true, passcodeSet: false } });
+    expect(await noPasscode.executor.execute(id(), command('list_tabs'))).toEqual({ success: false, error: TABS_NEED_PASSCODE_MESSAGE });
+    expect(off.calls).toHaveLength(0);
+    expect(noPasscode.calls).toHaveLength(0);
+    expect(off.onTabsViewed).not.toHaveBeenCalled();
+  });
+
+  it('are read on a real PC and every view is announced', async () => {
+    const { executor, onTabsViewed } = setup();
+    const outcome = await executor.execute(id(), command('list_tabs'));
+    expect(outcome.result).toEqual({
+      kind: 'tabs',
+      method: 'uia',
+      windows: [{ browser: 'Edge', title: 'Bank - Edge', tabs: [{ title: 'Bank', active: true }] }],
+      count: 1,
+    });
+    expect(onTabsViewed).toHaveBeenCalledWith(1);
+  });
+
+  it('are only simulated in dry-run mode (the real browsers are never read)', async () => {
+    const { executor, runner, onTabsViewed } = setup({ dryRun: true });
+    const outcome = await executor.execute(id(), command('list_tabs'));
+    expect(outcome.result).toEqual({ kind: 'tabs', ...DRY_RUN_TABS });
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(onTabsViewed).toHaveBeenCalledWith(4);
   });
 });

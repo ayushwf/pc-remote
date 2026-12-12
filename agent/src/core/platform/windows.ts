@@ -4,9 +4,20 @@
  * values (volume level) reach the script only through environment variables, never by
  * string interpolation.
  */
-import { type AppInfo, APPS_MAX, type BatteryInfo, type Feature, type NowPlaying, nowPlayingSchema } from '@pc-remote/shared';
+import {
+  type AppInfo,
+  APPS_MAX,
+  type BatteryInfo,
+  BROWSERS,
+  type BrowserWindow,
+  type Feature,
+  type NowPlaying,
+  nowPlayingSchema,
+  TAB_WINDOWS_MAX,
+  TABS_PER_WINDOW_MAX,
+} from '@pc-remote/shared';
 import type { Invocation, MediaAction, VolumeOp, VolumeState } from '../types.ts';
-import { clampPercent, type Exec, type PlatformDriver, prettyAppName } from './driver.ts';
+import { type BrowserTabs, clampPercent, type Exec, type PlatformDriver, prettyAppName } from './driver.ts';
 
 /** Core Audio (IAudioEndpointVolume) volume control. Reads PCREMOTE_VOLUME_OP/VALUE. */
 export const VOLUME_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
@@ -233,6 +244,50 @@ $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Selec
 [int]$b.CurrentBrightness
 `;
 
+/**
+ * Read-only, best effort: the tabs of open Chrome, Edge, Brave and Firefox windows, read from
+ * their tab strips with UI Automation (what screen readers use). A window whose tabs cannot be
+ * read is listed with its title only. Prints {"windows":[{browser,title,tabs:[{title,active}]}]}.
+ */
+export const LIST_TABS_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$names = @{ 'chrome' = 'Chrome'; 'msedge' = 'Edge'; 'brave' = 'Brave'; 'firefox' = 'Firefox' }
+$byPid = @{}
+foreach ($p in Get-Process -Name chrome, msedge, brave, firefox -ErrorAction SilentlyContinue) { $byPid[[int]$p.Id] = $names[$p.ProcessName.ToLowerInvariant()] }
+$A = [System.Windows.Automation.AutomationElement]
+$tabCondition = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+$windows = New-Object System.Collections.ArrayList
+$started = [DateTime]::UtcNow
+foreach ($window in $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+  if ($windows.Count -ge ${TAB_WINDOWS_MAX} -or ([DateTime]::UtcNow - $started).TotalSeconds -gt 20) { break }
+  try {
+    $browser = $byPid[[int]$window.Current.ProcessId]
+    $title = [string]$window.Current.Name
+    if (-not $browser -or -not $title) { continue }
+    $tabs = New-Object System.Collections.ArrayList
+    foreach ($tab in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCondition)) {
+      if ($tabs.Count -ge ${TABS_PER_WINDOW_MAX}) { break }
+      $name = [string]$tab.Current.Name
+      if (-not $name) { continue }
+      $active = $false
+      try { $active = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
+      [void]$tabs.Add([ordered]@{ title = $name; active = [bool]$active })
+    }
+    [void]$windows.Add([ordered]@{ browser = $browser; title = $title; tabs = @($tabs) })
+  } catch { }
+}
+# Fallback without UI Automation: each browser's main window title.
+if ($windows.Count -eq 0) {
+  foreach ($p in Get-Process -Name chrome, msedge, brave, firefox -ErrorAction SilentlyContinue) {
+    if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle -and $windows.Count -lt ${TAB_WINDOWS_MAX}) {
+      [void]$windows.Add([ordered]@{ browser = $names[$p.ProcessName.ToLowerInvariant()]; title = $p.MainWindowTitle; tabs = @() })
+    }
+  }
+}
+ConvertTo-Json -Compress -Depth 5 -InputObject ([ordered]@{ windows = @($windows) })
+`;
+
 const MEDIA_ACTION_ARG: Record<MediaAction, string> = { play_pause: 'playpause', next: 'next', previous: 'previous' };
 
 /** PowerShell's -EncodedCommand takes base64 of the UTF-16LE script text. */
@@ -316,7 +371,35 @@ export function windowsInvocations(paths: WindowsPaths = windowsPaths()) {
     getBrightness: (): Invocation => powershell(paths, BRIGHTNESS_GET_SCRIPT, false),
     setBrightness: (level: number): Invocation =>
       powershell(paths, BRIGHTNESS_SET_SCRIPT, true, { PCREMOTE_BRIGHTNESS: String(clampPercent(level)) }),
+    listTabs: (): Invocation => powershell(paths, LIST_TABS_SCRIPT, false),
   };
+}
+
+/** Parses LIST_TABS_SCRIPT output; windows without readable tabs fall back to their title. */
+export function parseWindowsTabs(stdout: string): BrowserTabs {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout.trim());
+  } catch {
+    return { method: 'titles', windows: [], count: 0 };
+  }
+  const rawWindows = (data as { windows?: unknown } | null)?.windows;
+  const windows: BrowserWindow[] = [];
+  let fromTabStrip = false;
+  for (const item of Array.isArray(rawWindows) ? rawWindows.slice(0, TAB_WINDOWS_MAX) : []) {
+    const raw = item as { browser?: unknown; title?: unknown; tabs?: unknown };
+    const browser = BROWSERS.find((name) => name === raw.browser);
+    const title = typeof raw.title === 'string' ? raw.title.slice(0, 300) : '';
+    if (!browser || !title) continue;
+    const tabs = (Array.isArray(raw.tabs) ? raw.tabs : [])
+      .map((tab) => tab as { title?: unknown; active?: unknown })
+      .filter((tab): tab is { title: string; active?: unknown } => typeof tab.title === 'string' && tab.title.length > 0)
+      .slice(0, TABS_PER_WINDOW_MAX)
+      .map((tab) => ({ title: tab.title.slice(0, 300), ...(tab.active === true ? { active: true } : {}) }));
+    if (tabs.length > 0) fromTabStrip = true;
+    windows.push({ browser, title, tabs: tabs.length > 0 ? tabs : [{ title, active: true }] });
+  }
+  return { method: fromTabStrip ? 'uia' : 'titles', windows, count: windows.reduce((n, w) => n + w.tabs.length, 0) };
 }
 
 /** Parses one line of the media watcher (null = nothing playing / unreadable). */
@@ -424,7 +507,7 @@ export function createWindowsDriver(exec: Exec, paths: WindowsPaths = windowsPat
     probeFeatures: async () => {
       // The media session and app windows work on every supported Windows version; brightness
       // only where the screen supports it (typically laptops).
-      const features: Feature[] = ['media', 'now_playing', 'apps'];
+      const features: Feature[] = ['media', 'now_playing', 'apps', 'browser_tabs'];
       try {
         if (parseLevel((await exec(inv.getBrightness())).stdout) !== null) features.push('brightness');
       } catch {
@@ -449,5 +532,6 @@ export function createWindowsDriver(exec: Exec, paths: WindowsPaths = windowsPat
     closeApp: async (target) => void (await exec(inv.closeApp(target.pid, target.name))),
     getBrightness: async () => parseLevel((await exec(inv.getBrightness())).stdout),
     setBrightness: async (level) => parseLevel((await exec(inv.setBrightness(level))).stdout),
+    listBrowserTabs: async () => parseWindowsTabs((await exec(inv.listTabs())).stdout),
   };
 }

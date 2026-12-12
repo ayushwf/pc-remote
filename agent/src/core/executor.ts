@@ -21,8 +21,10 @@ import {
   type ScheduleAction,
   scheduleTimeError,
   type SystemStatus,
+  TABS_NEED_PASSCODE_MESSAGE,
+  TABS_OFF_MESSAGE,
 } from '@pc-remote/shared';
-import { type AppTarget, clampPercent, isProtectedProcess, type PlatformDriver } from './platform/driver.ts';
+import { type AppTarget, type BrowserTabs, clampPercent, isProtectedProcess, type PlatformDriver } from './platform/driver.ts';
 import { placeholderScreenshot } from './png.ts';
 import type { AgentUi, BrightnessOp, Logger, MediaAction, PowerAction, VolumeOp, VolumeState } from './types.ts';
 
@@ -49,6 +51,20 @@ export const DRY_RUN_APPS: readonly AppInfo[] = [
   { pid: 5151, name: 'chrome', label: 'Google Chrome', title: 'PC Remote - Google Chrome', icon: null },
   { pid: 6262, name: 'Spotify', label: 'Spotify', title: 'Spotify Premium', icon: null },
 ];
+
+/** Browser tabs shown in dry-run mode (nothing is read from the real browsers). */
+export const DRY_RUN_TABS: BrowserTabs = {
+  method: 'uia',
+  windows: [
+    {
+      browser: 'Chrome',
+      title: 'PC Remote - Google Chrome',
+      tabs: [{ title: 'PC Remote', active: true }, { title: 'Weather this week' }, { title: 'Simple tomato pasta' }],
+    },
+    { browser: 'Firefox', title: 'Release notes - Mozilla Firefox', tabs: [{ title: 'Release notes', active: true }] },
+  ],
+  count: 4,
+};
 
 /** "Now playing" shown in dry-run mode. */
 export const DRY_RUN_TRACK: NowPlaying = {
@@ -81,6 +97,8 @@ export interface CommandExecutorOptions {
   keepAwake?: { get: () => boolean; set: (enabled: boolean) => void };
   /** Latest "now playing" (dry-run updates it when simulating media keys). */
   media?: { get: () => NowPlaying | null; set: (nowPlaying: NowPlaying | null) => void };
+  /** Browser tabs: opt-in on the PC, needs a passcode, and every view is announced on the PC. */
+  tabs?: { enabled: () => boolean; passcodeSet: () => boolean; onViewed: (count: number) => void };
 }
 
 export const PAUSED_MESSAGE = 'Remote control is paused on this PC.';
@@ -347,6 +365,8 @@ export class CommandExecutor {
         return this.clipboard(command.params.text);
       case 'schedule_action':
         return this.scheduleAt(command.params.action, Date.parse(command.params.at));
+      case 'list_tabs':
+        return this.listTabs();
     }
   }
 
@@ -616,6 +636,18 @@ export class CommandExecutor {
     state.set(enabled);
     const text = enabled ? 'The PC will stay awake until you turn this off.' : 'The PC can sleep again.';
     return ok({ kind: 'keep_awake', enabled, message: this.options.dryRun ? `Dry run (simulated): ${text}` : text });
+  }
+
+  /** Read-only. Opt-in on the PC itself, never without a passcode, and every view is announced. */
+  private async listTabs(): Promise<ExecutionOutcome> {
+    const tabs = this.options.tabs;
+    if (!tabs) return failure('This is not supported on this PC.');
+    if (!tabs.enabled()) return failure(TABS_OFF_MESSAGE);
+    if (!tabs.passcodeSet()) return failure(TABS_NEED_PASSCODE_MESSAGE);
+    const result = this.options.dryRun ? DRY_RUN_TABS : await this.options.driver.listBrowserTabs();
+    if (!result) return failure('Reading browser tabs is not supported on this PC.');
+    tabs.onViewed(result.count);
+    return ok({ kind: 'tabs', method: result.method, windows: result.windows, count: result.count });
   }
 
   private async clipboard(text: string): Promise<ExecutionOutcome> {

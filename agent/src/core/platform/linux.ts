@@ -261,5 +261,7 @@ export function createLinuxDriver(exec: Exec, env: LinuxEnvironment, fs: LinuxFs
     },
     getBrightness: async () => parseBrightnessctl((await exec(inv.brightnessGet())).stdout),
     setBrightness: async (level) => parseBrightnessctl((await exec(inv.brightnessSet(level))).stdout),
+    // Browser tabs are only read on Windows (UI Automation).
+    listBrowserTabs: () => Promise.resolve(null),
   };
 }

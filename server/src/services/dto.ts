@@ -51,6 +51,7 @@ export const storedStateSchema = z.object({
   /** Passcode state as reported by the PC: never the passcode or its hash. */
   passcode: passcodeStateSchema.nullable().default(null),
   unlockKey: unlockKeySchema.nullable().default(null),
+  tabsSharing: z.boolean().default(false),
 });
 export type StoredState = z.infer<typeof storedStateSchema>;
 
@@ -59,7 +60,7 @@ export function parseStoredFeatures(value: string | null): Feature[] {
 }
 
 export function parseStoredState(value: string | null): StoredState {
-  return parseJsonColumn(storedStateSchema, value) ?? { keepAwake: false, scheduled: null, passcode: null, unlockKey: null };
+  return parseJsonColumn(storedStateSchema, value) ?? { keepAwake: false, scheduled: null, passcode: null, unlockKey: null, tabsSharing: false };
 }
 
 export function passcodeDto(passcode: PasscodeState | null): DeviceDto['passcode'] {
@@ -94,6 +95,7 @@ export function toDeviceDto(device: Device, live: LiveStatus, now: Date): Device
     nowPlaying: live.nowPlaying,
     passcode: passcodeDto(live.passcode === undefined ? stored.passcode : live.passcode),
     unlockKey: live.unlockKey === undefined ? stored.unlockKey : live.unlockKey,
+    tabsSharing: live.tabsSharing ?? stored.tabsSharing,
   };
 }
 

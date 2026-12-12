@@ -149,6 +149,26 @@ async function start(): Promise<void> {
     showMainWindow();
   };
 
+  /** Asks first, on the PC itself, before the phone may see open browser tabs. */
+  const setTabsSharing = async (enabled: boolean): Promise<void> => {
+    if (enabled) {
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const options = {
+        type: 'question' as const,
+        buttons: ['Allow', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        title: 'PC Remote',
+        message: 'Let your phone see the browser tabs open on this PC?',
+        detail:
+          'After you unlock with the passcode, your phone can list the titles of the tabs open in Chrome, Edge, Brave and Firefox (read-only; it cannot open, close or change anything). Every time they are viewed, this PC shows a notification, and the tray icon shows an eye while this is on. You can turn it off here at any time.',
+      };
+      const choice = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+      if (choice.response !== 0) throw new Error('Cancelled.');
+    }
+    service.setTabsSharing(enabled);
+  };
+
   registerIpc({
     service,
     ui,
@@ -173,6 +193,7 @@ async function start(): Promise<void> {
       return normalised;
     },
     openLogs: () => shell.showItemInFolder(logFile),
+    setTabsSharing: (enabled) => setTabsSharing(enabled),
     confirmPasscodeReset: async () => {
       const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
       const options = {
@@ -194,6 +215,12 @@ async function start(): Promise<void> {
     open: showMainWindow,
     setPaused: (paused) => service.setPaused(paused),
     setKeepAwake: (enabled) => service.setKeepAwake(enabled),
+    setTabsSharing: (enabled) => {
+      void setTabsSharing(enabled).catch((err: unknown) => {
+        if (!(err instanceof Error && err.message === 'Cancelled.')) ui.notify('PC Remote', describeError(err));
+        tray.update();
+      });
+    },
     cancelShutdown: () => void service.cancelScheduledShutdown(),
     signOut: () => void signOutWithConfirmation(),
     quit: () => {

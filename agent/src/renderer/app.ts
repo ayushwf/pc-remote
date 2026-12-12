@@ -684,6 +684,17 @@ function homeScreen(): Screen {
   const keepAwake = toggle('Keep this PC awake', 'Stop it from going to sleep until you turn this off (also from your phone).', (checked) => {
     void api.setKeepAwake(checked);
   });
+  const tabsSharing = toggle(
+    'Let my phone see open browser tabs',
+    'Read-only: after unlocking with the passcode, your phone can list the tab titles open in Chrome, Edge, Brave and Firefox. This PC shows a notification every time, and the tray icon shows an eye while this is on. Can only be switched on here.',
+    (checked) => {
+      void api.setTabsSharing(checked).then((result) => {
+        if (!result.ok && result.error !== 'Cancelled.') error.show(result.error);
+        if (!result.ok && snapshot) tabsSharing.input.checked = snapshot.tabsSharing;
+      });
+    },
+  );
+  const tabsNote = h('p', { class: 'small muted', attrs: { hidden: true }, text: 'Set a passcode first: viewing browser tabs needs one.' });
 
   // Appearance: dark (default) or light, saved on this PC and used by every PC Remote window.
   const themeButtons = (['dark', 'light'] as const).map((value) =>
@@ -763,7 +774,18 @@ function homeScreen(): Screen {
     extraBanners,
     h('section', { class: 'card' }, nameRow, renameForm, accountLine, phoneLine, error.el),
     passcode.el,
-    h('section', { class: 'card settings' }, cardTitle(SlidersHorizontal, 'Settings'), pause.el, keepAwake.el, autoStart.el, autoStartNote, appearance),
+    h(
+      'section',
+      { class: 'card settings' },
+      cardTitle(SlidersHorizontal, 'Settings'),
+      pause.el,
+      keepAwake.el,
+      tabsSharing.el,
+      tabsNote,
+      autoStart.el,
+      autoStartNote,
+      appearance,
+    ),
     h('section', { class: 'card' }, cardTitle(Activity, 'Recent activity'), activity),
     h(
       'footer',
@@ -802,6 +824,10 @@ function homeScreen(): Screen {
       if (document.activeElement !== pause.input) pause.input.checked = s.paused;
       keepAwake.el.hidden = !s.features.includes('keep_awake');
       if (document.activeElement !== keepAwake.input) keepAwake.input.checked = s.keepAwake;
+      tabsSharing.el.hidden = !s.features.includes('browser_tabs');
+      tabsSharing.input.checked = s.tabsSharing;
+      tabsSharing.input.disabled = !s.passcode.set && !s.tabsSharing;
+      tabsNote.hidden = tabsSharing.el.hidden || s.passcode.set;
 
       const items: HTMLElement[] = [];
       scheduled = s.scheduled;

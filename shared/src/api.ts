@@ -83,6 +83,8 @@ export const deviceDtoSchema = z.object({
   passcode: devicePasscodeSchema.nullable().default(null),
   /** The PC's public key for end-to-end encrypted unlock requests. */
   unlockKey: z.string().nullable().default(null),
+  /** Viewing open browser tabs is allowed (only ever switched on in the PC app, on the PC). */
+  tabsSharing: z.boolean().default(false),
 });
 export type DeviceDto = z.infer<typeof deviceDtoSchema>;
 
@@ -215,6 +217,7 @@ export const API_ERROR_CODES = [
   'passcode_not_set',
   'pc_offline',
   'pc_timeout',
+  'tabs_off',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 

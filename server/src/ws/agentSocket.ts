@@ -28,6 +28,7 @@ interface StateChanges {
   scheduled?: ScheduledState | null;
   passcode?: PasscodeState;
   unlockKey?: string | null;
+  tabsSharing?: boolean;
 }
 
 export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: FastifyBaseLogger): void {
@@ -65,6 +66,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
       nowPlaying: null,
       passcode: protocol >= 2 ? message.passcode : undefined,
       unlockKey: protocol >= 2 ? message.unlockKey : undefined,
+      tabsSharing: protocol >= 2 ? message.tabsSharing : undefined,
     };
     const previous = hub.addAgent(conn);
     if (previous && previous.socket !== socket) {
@@ -89,6 +91,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         scheduled: conn.scheduled,
         ...(conn.passcode ? { passcode: conn.passcode } : {}),
         ...(conn.unlockKey !== undefined ? { unlockKey: conn.unlockKey } : {}),
+        ...(conn.tabsSharing !== undefined ? { tabsSharing: conn.tabsSharing } : {}),
       });
     }
     await services.devices.publishStatus(device.id, device.userId);
@@ -166,6 +169,10 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
     if (message.unlockKey !== undefined && message.unlockKey !== current.unlockKey) {
       current.unlockKey = message.unlockKey;
       changed.unlockKey = message.unlockKey;
+    }
+    if (message.tabsSharing !== undefined && message.tabsSharing !== current.tabsSharing) {
+      current.tabsSharing = message.tabsSharing;
+      changed.tabsSharing = message.tabsSharing;
     }
     return Object.keys(changed).length > 0 ? changed : null;
   }

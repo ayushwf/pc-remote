@@ -157,7 +157,16 @@ function appIcon(size: number, options: { maskable?: boolean } = {}): Buffer {
   ]);
 }
 
-function trayIcon(size: number, badge: string | null): Buffer {
+/** "Browser tabs can be viewed from the phone": an eye-like marker in the top-right corner. */
+function tabsMarker(): Layer[] {
+  return [
+    { shape: circle(0.76, 0.24, 0.26), color: solid('#05060b') },
+    { shape: circle(0.76, 0.24, 0.19), color: solid('#ffffff') },
+    { shape: circle(0.76, 0.24, 0.09), color: solid('#05060b') },
+  ];
+}
+
+function trayIcon(size: number, badge: string | null, options: { tabs?: boolean } = {}): Buffer {
   const tile = roundedRect(0.02, 0.02, 0.98, 0.98, 0.26);
   const layers: Layer[] = [
     { shape: tile, color: BRAND },
@@ -167,12 +176,15 @@ function trayIcon(size: number, badge: string | null): Buffer {
     layers.push({ shape: circle(0.76, 0.76, 0.26), color: solid('#05060b') });
     layers.push({ shape: circle(0.76, 0.76, 0.18), color: solid(badge) });
   }
+  if (options.tabs) layers.push(...tabsMarker());
   return render(size, layers);
 }
 
 /** macOS menu bar "template" image: black glyph on transparent (the OS recolours it). */
-function trayTemplate(size: number): Buffer {
-  return render(size, [{ shape: powerGlyph({ x: 0.05, y: 0.04, size: 0.9 }, 0.15), color: solid('#000000') }]);
+function trayTemplate(size: number, options: { tabs?: boolean } = {}): Buffer {
+  const layers: Layer[] = [{ shape: powerGlyph({ x: 0.05, y: 0.04, size: 0.9 }, 0.15), color: solid('#000000') }];
+  if (options.tabs) layers.push({ shape: circle(0.82, 0.18, 0.16), color: solid('#000000') });
+  return render(size, layers);
 }
 
 /** Windows .ico containing PNG images (supported since Windows Vista). */
@@ -214,9 +226,14 @@ const badges = { online: '#34e0a5', offline: '#94a3b8', paused: '#ffc164' } as c
 for (const [name, color] of Object.entries(badges)) {
   write(`agent/assets/tray/tray-${name}.png`, trayIcon(16, color));
   write(`agent/assets/tray/tray-${name}@2x.png`, trayIcon(32, color));
+  // While browser tabs can be viewed from the phone.
+  write(`agent/assets/tray/tray-${name}-tabs.png`, trayIcon(16, color, { tabs: true }));
+  write(`agent/assets/tray/tray-${name}-tabs@2x.png`, trayIcon(32, color, { tabs: true }));
 }
 write('agent/assets/tray/trayTemplate.png', trayTemplate(16));
 write('agent/assets/tray/trayTemplate@2x.png', trayTemplate(32));
+write('agent/assets/tray/trayTemplate-tabs.png', trayTemplate(16, { tabs: true }));
+write('agent/assets/tray/trayTemplate-tabs@2x.png', trayTemplate(32, { tabs: true }));
 
 // ----- phone web app (PWA) -----------------------------------------------------------
 write('web/public/icons/icon-192.png', appIcon(192));

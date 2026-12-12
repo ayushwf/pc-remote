@@ -84,7 +84,7 @@ const ACTIVITY_LIMIT = 50;
 /** Unsent timeline events kept while offline (oldest dropped first). */
 const ACTIVITY_QUEUE_LIMIT = 500;
 /** Driver features a dry-run PC simulates. */
-const SIMULATED_DRIVER_FEATURES: Feature[] = ['media', 'now_playing', 'apps', 'brightness'];
+const SIMULATED_DRIVER_FEATURES: Feature[] = ['media', 'now_playing', 'apps', 'brightness', 'browser_tabs'];
 
 export function isInsecureServerUrl(serverUrl: string): boolean {
   try {
@@ -110,6 +110,8 @@ function summarize(result: AgentCommandResult | undefined): string {
       return 'System status sent.';
     case 'apps':
       return `Listed ${result.apps.length} open app${result.apps.length === 1 ? '' : 's'}.`;
+    case 'tabs':
+      return `Showed ${result.count} open browser tab${result.count === 1 ? '' : 's'} to your phone.`;
     default:
       return result.message;
   }
@@ -133,6 +135,7 @@ export class AgentService {
   // v2 state
   private features: Feature[] = [];
   private keepAwake = false;
+  private tabsSharing = false;
   private nowPlaying: NowPlaying | null = null;
   private activityQueue: ActivityEvent[] = [];
   private serverProtocol = 1;
@@ -204,6 +207,17 @@ export class AgentService {
       features: () => this.features,
       keepAwake: { get: () => this.keepAwake, set: (enabled) => this.setKeepAwake(enabled) },
       media: { get: () => this.nowPlaying, set: (nowPlaying) => this.updateNowPlaying(nowPlaying) },
+      tabs: {
+        enabled: () => this.tabsSharing,
+        passcodeSet: () => this.passcode.state.set,
+        onViewed: () => {
+          this.recordActivity('tabs_viewed');
+          options.ui.notify(
+            'Open tabs were viewed from your phone',
+            'Someone looked at the browser tabs open on this PC from your phone. You can turn this off in PC Remote.',
+          );
+        },
+      },
     });
   }
 
@@ -235,6 +249,7 @@ export class AgentService {
       features: [...this.features],
       passcode: this.passcode.state,
       securityCode: this.securityCode,
+      tabsSharing: this.tabsSharing,
       pendingNotice: this.executor.pendingNotice,
       credentialsPersisted: this.options.credentials.persistent,
       notice: this.notice,
@@ -411,6 +426,20 @@ export class AgentService {
     return { warning };
   }
 
+  /**
+   * Browser tabs: only switched on here, from the PC app on the PC itself (the phone has no way
+   * to do it), and never without a passcode.
+   */
+  setTabsSharing(enabled: boolean): void {
+    if (enabled && !this.passcode.state.set) throw new Error('Set a passcode first: viewing browser tabs needs one.');
+    if (this.tabsSharing === enabled) return;
+    this.tabsSharing = enabled;
+    this.recordActivity(enabled ? 'tabs_enabled' : 'tabs_disabled');
+    void this.persist();
+    this.connection?.sendHeartbeatNow();
+    this.emit();
+  }
+
   // ----- v2: passcode (set and reset only from the PC app) ------------------------------
 
   async setPasscode(passcode: string, current?: string): Promise<void> {
@@ -493,7 +522,12 @@ export class AgentService {
   }
 
   private persistedState() {
-    return { scheduled: this.scheduledState(), keepAwake: this.keepAwake, activity: [...this.activityQueue] };
+    return {
+      scheduled: this.scheduledState(),
+      keepAwake: this.keepAwake,
+      activity: [...this.activityQueue],
+      tabsSharing: this.tabsSharing,
+    };
   }
 
   private async persist(): Promise<void> {
@@ -513,6 +547,7 @@ export class AgentService {
       return;
     }
     this.activityQueue = state.activity;
+    this.tabsSharing = state.tabsSharing;
     if (state.keepAwake) {
       this.keepAwake = true;
       if (!this.options.dryRun) this.options.ui.setKeepAwake?.(true);
@@ -660,6 +695,7 @@ export class AgentService {
         scheduled: this.scheduledState(),
         passcode: this.passcode.state,
         unlockKey: this.passcode.publicKey,
+        tabsSharing: this.tabsSharing,
       }),
       initialState: () => ({
         paused: this.paused,
@@ -670,6 +706,7 @@ export class AgentService {
         scheduled: this.scheduledState(),
         passcode: this.passcode.state,
         unlockKey: this.passcode.publicKey,
+        tabsSharing: this.tabsSharing,
       }),
       onCommand: (message) => void this.handleCommand(connection, message),
       onCredentialsRejected: (reason) => void this.handleCredentialsRejected(reason),

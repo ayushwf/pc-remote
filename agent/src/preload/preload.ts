@@ -17,6 +17,7 @@ const api: PcRemoteApi = {
   setKeepAwake: (enabled) => invoke<IpcResult>('agent:set-keep-awake', enabled),
   setPasscode: (passcode, current) => invoke<IpcResult>('agent:set-passcode', { passcode, current }),
   resetPasscode: (passcode) => invoke<IpcResult>('agent:reset-passcode', passcode),
+  setTabsSharing: (enabled) => invoke<IpcResult>('agent:set-tabs-sharing', enabled),
   setAutoStart: (enabled) => invoke<IpcResult>('agent:set-auto-start', enabled),
   setTheme: (theme) => invoke<IpcResult>('agent:set-theme', theme),
   setServerUrl: (url) => invoke<IpcResult<string>>('agent:set-server-url', url),

@@ -161,5 +161,7 @@ export function createDarwinDriver(exec: Exec): PlatformDriver {
     closeApp: async (target) => void (await exec(inv.quitApp(target.name))),
     getBrightness: () => Promise.resolve(null),
     setBrightness: () => Promise.reject(new Error('Brightness control is not supported on this Mac.')),
+    // Browser tabs are only read on Windows (UI Automation).
+    listBrowserTabs: () => Promise.resolve(null),
   };
 }

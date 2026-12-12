@@ -47,6 +47,7 @@ export const COMMAND_TYPES = [
   'keep_awake',
   'clipboard_set',
   'schedule_action',
+  'list_tabs',
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];
@@ -104,6 +105,7 @@ export const commandParamSchemas = {
   // The time window (at least a minute ahead, at most 7 days) is checked separately by the
   // server and the PC (see scheduleTimeError), because it depends on each one's clock.
   schedule_action: z.strictObject({ action: scheduleActionSchema, at: z.iso.datetime({ offset: true }) }),
+  list_tabs: noParams,
 } as const satisfies Record<CommandType, z.ZodType>;
 
 export type CommandParams = {
@@ -175,6 +177,7 @@ export const COMMAND_META: Record<CommandType, CommandMeta> = {
   keep_awake: { label: 'Keep awake', description: 'Stop the PC from going to sleep', destructive: false },
   clipboard_set: { label: 'Send to clipboard', description: "Put text on the PC's clipboard", destructive: false },
   schedule_action: { label: 'Schedule', description: 'Shut down, restart or sleep at a set time', destructive: true },
+  list_tabs: { label: 'Show browser tabs', description: 'Read-only list of the tabs open on the PC', destructive: false },
 };
 
 /** The v2 feature a command needs on the PC. v1 commands need none. */
@@ -191,6 +194,7 @@ export const COMMAND_FEATURE: Partial<Record<CommandType, Feature>> = {
   keep_awake: 'keep_awake',
   clipboard_set: 'clipboard',
   schedule_action: 'schedule',
+  list_tabs: 'browser_tabs',
 };
 
 /** Commands that show the 10-second on-PC notice (unless a shutdown delay already covers it). */
@@ -300,6 +304,31 @@ export const appInfoSchema = z.object({
 export type AppInfo = z.infer<typeof appInfoSchema>;
 
 const appsResult = z.object({ kind: z.literal('apps'), apps: z.array(appInfoSchema).max(APPS_MAX) });
+
+export const BROWSERS = ['Chrome', 'Edge', 'Brave', 'Firefox'] as const;
+export const TAB_WINDOWS_MAX = 20;
+export const TABS_PER_WINDOW_MAX = 100;
+
+export const browserWindowSchema = z.object({
+  browser: z.enum(BROWSERS),
+  /** The window's title (usually the active tab's title plus the browser name). */
+  title: z.string().max(300),
+  tabs: z.array(z.object({ title: z.string().max(300), active: z.boolean().optional() })).max(TABS_PER_WINDOW_MAX),
+});
+export type BrowserWindow = z.infer<typeof browserWindowSchema>;
+
+/**
+ * Open browser tabs (read-only, best effort). `method`: 'uia' when tabs were read from the
+ * browsers' tab strips, 'titles' when only window titles were available. The server keeps only
+ * the counts (`redacted`): the titles reach the phone live and are never stored.
+ */
+const tabsResult = z.object({
+  kind: z.literal('tabs'),
+  method: z.enum(['uia', 'titles']),
+  windows: z.array(browserWindowSchema).max(TAB_WINDOWS_MAX),
+  count: z.number().int().nonnegative(),
+  redacted: z.boolean().optional(),
+});
 const brightnessResult = z.object({ kind: z.literal('brightness'), level: percent.nullable(), message: resultMessage });
 const keepAwakeResult = z.object({ kind: z.literal('keep_awake'), enabled: z.boolean(), message: resultMessage });
 const mediaResult = z.object({ kind: z.literal('media'), nowPlaying: nowPlayingSchema.nullable(), message: resultMessage });
@@ -314,6 +343,7 @@ export const agentCommandResultSchema = z.discriminatedUnion('kind', [
   brightnessResult,
   keepAwakeResult,
   mediaResult,
+  tabsResult,
   z.object({
     kind: z.literal('screenshot'),
     mime: screenshotMime,
@@ -337,6 +367,7 @@ export const commandResultSchema = z.discriminatedUnion('kind', [
   brightnessResult,
   keepAwakeResult,
   mediaResult,
+  tabsResult,
   z.object({
     kind: z.literal('screenshot'),
     mime: screenshotMime,

@@ -1,4 +1,4 @@
-import type { AppInfo, BatteryInfo, Feature, NowPlaying } from '@pc-remote/shared';
+import type { AppInfo, BatteryInfo, BrowserWindow, Feature, NowPlaying } from '@pc-remote/shared';
 import type { Invocation, MediaAction, ProcessRunner, RunResult, VolumeOp, VolumeState } from '../types.ts';
 
 /** Runs one invocation. Supplied by the executor (applies dry-run to side effects). */
@@ -40,6 +40,15 @@ export interface PlatformDriver {
   /** Current screen brightness in percent, or null if it cannot be controlled. */
   getBrightness(): Promise<number | null>;
   setBrightness(level: number): Promise<number | null>;
+  /** Open browser tabs (read-only, best effort); null when this OS is not supported. */
+  listBrowserTabs(): Promise<BrowserTabs | null>;
+}
+
+/** Open browser tabs, grouped by window. */
+export interface BrowserTabs {
+  method: 'uia' | 'titles';
+  windows: BrowserWindow[];
+  count: number;
 }
 
 /** Turns a Windows AppUserModelID or process name into something readable ("Spotify"). */

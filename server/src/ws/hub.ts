@@ -34,6 +34,8 @@ export interface AgentConnection {
   /** v2 passcode state and unlock key (undefined: not reported, e.g. a v1 PC). */
   passcode: PasscodeState | null | undefined;
   unlockKey: string | null | undefined;
+  /** undefined: not reported (v1 or an older v2 PC). */
+  tabsSharing: boolean | undefined;
 }
 
 export interface ClientConnection {
@@ -55,6 +57,7 @@ export interface LiveStatus {
   /** undefined: use the stored state. */
   passcode: PasscodeState | null | undefined;
   unlockKey: string | null | undefined;
+  tabsSharing: boolean | undefined;
 }
 
 function sendJson(socket: WebSocket, message: unknown): Promise<boolean> {
@@ -105,6 +108,7 @@ export class Hub {
         nowPlaying: null,
         passcode: undefined,
         unlockKey: undefined,
+        tabsSharing: undefined,
       };
     }
     return {
@@ -118,6 +122,7 @@ export class Hub {
       nowPlaying: conn.nowPlaying,
       passcode: conn.passcode,
       unlockKey: conn.unlockKey,
+      tabsSharing: conn.tabsSharing,
     };
   }
 

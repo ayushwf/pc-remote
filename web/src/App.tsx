@@ -2,6 +2,7 @@ import { CloudOff, RefreshCw } from 'lucide-react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 import { BrandMark, Spinner } from './components/common.tsx';
 import { LoginPage, SignupPage, useReturnTo } from './pages/AuthPages.tsx';
+import { BrowserTabsPage } from './pages/BrowserTabsPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { DevicePage } from './pages/DevicePage.tsx';
 import { PairPage } from './pages/PairPage.tsx';
@@ -71,6 +72,7 @@ export function AppRoutes() {
           <Route path="/pair" element={<PairPage />} />
           <Route path="/devices/:id" element={<DevicePage />} />
           <Route path="/devices/:id/settings" element={<DeviceSettingsPage />} />
+          <Route path="/devices/:id/tabs" element={<BrowserTabsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

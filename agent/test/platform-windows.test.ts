@@ -7,7 +7,9 @@ import {
   LIST_APPS_SCRIPT,
   parseWindowsApps,
   parseWindowsBattery,
+  LIST_TABS_SCRIPT,
   parseWindowsNowPlaying,
+  parseWindowsTabs,
   parseWindowsVolume,
   SLEEP_SCRIPT,
   VOLUME_SCRIPT,
@@ -147,8 +149,8 @@ describe('Windows v2', () => {
   });
 
   it('offers brightness only when the screen reports a level', async () => {
-    expect(await setup('').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps']);
-    expect(await setup('65\r\n').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps', 'brightness']);
+    expect(await setup('').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps', 'browser_tabs']);
+    expect(await setup('65\r\n').driver.probeFeatures()).toEqual(['media', 'now_playing', 'apps', 'browser_tabs', 'brightness']);
   });
 
   it('parses the app list and drops malformed entries and bad icons', () => {
@@ -183,5 +185,39 @@ describe('Windows v2', () => {
     });
     expect(parseWindowsNowPlaying('null')).toBeNull();
     expect(parseWindowsNowPlaying('{"title":""}')).toBeNull();
+  });
+});
+
+describe('Windows browser tabs (read-only, best effort)', () => {
+  it('reads tabs with a read-only UI Automation script and never changes anything', async () => {
+    const { driver, calls } = setup('{"windows":[]}');
+    await driver.listBrowserTabs();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options?.env).toBeUndefined();
+    expect(LIST_TABS_SCRIPT).toContain('TabItem');
+    expect(LIST_TABS_SCRIPT).not.toMatch(/Invoke\(|SetFocus|Select\(|Stop-Process|CloseMainWindow|SendKeys/);
+  });
+
+  it('groups tabs by window, marks the active tab and falls back to window titles', () => {
+    const parsed = parseWindowsTabs(
+      JSON.stringify({
+        windows: [
+          { browser: 'Chrome', title: 'News - Google Chrome', tabs: [{ title: 'News', active: true }, { title: 'Mail', active: false }] },
+          { browser: 'Firefox', title: 'Docs - Mozilla Firefox', tabs: [] },
+          { browser: 'Opera', title: 'x', tabs: [{ title: 'y' }] },
+          { browser: 'Edge', title: '', tabs: [{ title: 'z' }] },
+        ],
+      }),
+    );
+    expect(parsed).toEqual({
+      method: 'uia',
+      windows: [
+        { browser: 'Chrome', title: 'News - Google Chrome', tabs: [{ title: 'News', active: true }, { title: 'Mail' }] },
+        { browser: 'Firefox', title: 'Docs - Mozilla Firefox', tabs: [{ title: 'Docs - Mozilla Firefox', active: true }] },
+      ],
+      count: 3,
+    });
+    expect(parseWindowsTabs('{"windows":[{"browser":"Brave","title":"A - Brave","tabs":[]}]}').method).toBe('titles');
+    expect(parseWindowsTabs('not json')).toEqual({ method: 'titles', windows: [], count: 0 });
   });
 });

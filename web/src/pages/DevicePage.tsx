@@ -76,6 +76,7 @@ import { useNow, useServices, useStore } from '../state/app.tsx';
 import {
   ActivityTimeline,
   Brightness,
+  BrowserTabsLink,
   ClipboardForm,
   FindPcTile,
   isOldAgent,
@@ -882,6 +883,7 @@ function DeviceControl({ device }: { device: DeviceDto }) {
 
             <Section icon={<AppWindow size={18} />} title="Apps">
               <OpenApps device={device} disabled={disabled} send={send} commands={commands} />
+              <BrowserTabsLink device={device} />
               <UrlForm disabled={disabled} send={send} />
             </Section>
 
