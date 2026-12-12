@@ -1,7 +1,7 @@
 {
   "name": "@pc-remote/agent",
   "productName": "PC Remote",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "PC Remote desktop agent: lets you control this PC from your phone.",
   "author": "PC Remote contributors",
@@ -17,12 +17,13 @@
     "dist:mac": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml --mac",
     "dist:linux": "node scripts/build.mjs --production && electron-builder --config electron-builder.yml --linux",
     "typecheck": "tsc -p tsconfig.json && tsc -p src/renderer/tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:electron-crypto": "node scripts/electron-crypto-check.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "5.3.0",
     "@noble/hashes": "1.8.2",
-    "@pc-remote/shared": "2.0.0",
+    "@pc-remote/shared": "2.0.1",
     "@types/qrcode": "1.5.6",
     "@types/ws": "8.18.2",
     "electron": "45.7.0",

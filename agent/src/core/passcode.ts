@@ -31,7 +31,7 @@ import {
   type UnlockRequest,
 } from '@pc-remote/shared';
 import { z } from 'zod';
-import { type Argon2Params, DEFAULT_ARGON2_PARAMS, hashPasscode, isPasscodeHash, verifyPasscode } from './passcodeHash.ts';
+import { type Argon2Params, createInProcessHasher, DEFAULT_ARGON2_PARAMS, isPasscodeHash, type PasscodeHasher } from './passcodeHash.ts';
 
 export const passcodeRecordSchema = z.object({
   /** argon2id PHC string, or null when no passcode is set. */
@@ -120,9 +120,15 @@ export class PasscodeManager {
       store: PasscodeStore;
       now?: () => number;
       argon2?: Argon2Params;
+      /** Where argon2id runs (the PC app uses a worker thread). Default: in-process. */
+      hasher?: PasscodeHasher;
       events?: PasscodeEvents;
     },
-  ) {}
+  ) {
+    this.hasher = options.hasher ?? createInProcessHasher();
+  }
+
+  private readonly hasher: PasscodeHasher;
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
@@ -175,7 +181,7 @@ export class PasscodeManager {
     const parsed = passcodeSchema.safeParse(passcode);
     if (!parsed.success) throw new Error(firstIssueMessage(parsed.error));
     const existing = this.record.hash;
-    if (existing !== null && (current === undefined || !verifyPasscode(current, existing))) {
+    if (existing !== null && (current === undefined || !(await this.hasher.verify(current, existing)))) {
       throw new Error('The current passcode is not correct.');
     }
     await this.replace(parsed.data, existing === null ? 'set' : 'changed');
@@ -189,7 +195,7 @@ export class PasscodeManager {
   }
 
   private async replace(passcode: string, kind: 'set' | 'changed' | 'reset'): Promise<void> {
-    this.record.hash = hashPasscode(passcode, this.options.argon2 ?? DEFAULT_ARGON2_PARAMS);
+    this.record.hash = await this.hasher.hash(passcode, this.options.argon2 ?? DEFAULT_ARGON2_PARAMS);
     this.record.attempts = 0;
     this.record.level = 0;
     this.record.lockedUntil = null;
@@ -238,7 +244,7 @@ export class PasscodeManager {
     const locked = this.state.lockedUntil;
     if (locked !== null) return { outcome: 'locked', lockedUntil: locked };
 
-    if (!verifyPasscode(payload.data.pin, hash)) return this.wrongAttempt(now);
+    if (!(await this.hasher.verify(payload.data.pin, hash))) return this.wrongAttempt(now);
 
     this.record.attempts = 0;
     this.record.level = 0;

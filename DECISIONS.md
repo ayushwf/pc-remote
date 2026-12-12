@@ -124,6 +124,14 @@ Choices the spec left open, and why. Newest at the bottom of each section.
 - **The simulated PC** (`npm run agent:sim`) got `--passcode` and `--tabs`, because a newly paired
   PC refuses commands until it has a passcode.
 
+## 2.0.1: passcode hashing inside Electron
+
+- **The bug:** in the installed app, setting a passcode failed with "Argon2 algorithm not supported". Electron's Node uses BoringSSL, where `crypto.argon2Sync` exists but throws; the fallback to `@noble/hashes` only happened when the function was missing. All tests ran on plain Node (OpenSSL), where the built-in argon2 works, and the PC app's screens were only checked in a browser because Smart App Control blocks unsigned Electron on the development PC.
+- **The fix:** the built-in argon2 is tried once and, if it throws for any reason, noble's argon2id is used from then on. Same parameters (19 MiB, 3 passes) and byte-identical output, so hashes made either way verify either way (a hash made by Node's built-in argon2 is part of the tests).
+- **Off the main thread:** pure-JavaScript argon2id takes about half a second, so the PC app hashes in a worker thread. The worker is bundled into `main.js` as a string and started with `new Worker(source, { eval: true })`, so there is no extra file to load from `app.asar`; if it cannot run, hashing falls back to in-process noble, which yields to the event loop every 10 ms.
+- **The rest of the passcode crypto under Electron:** WebCrypto ECDH P-256, HKDF-SHA-256, AES-256-GCM, SHA-256, `getRandomValues`, and `randomBytes`/`createHash`/`timingSafeEqual`/`randomUUID`. As insurance against a runtime whose WebCrypto lacks HKDF, key derivation falls back to an RFC 5869 HKDF built from WebCrypto HMAC (same output, checked against the RFC test vector and against WebCrypto HKDF).
+- **Checked in the real runtime:** `npm run check:electron-crypto -w @pc-remote/agent` runs all of that (with a request sealed by plain Node, and the worker thread) inside Electron, once as Electron's Node and once as a real Electron main process. The Windows installer workflow runs it before building, so an installer is only published if it passes.
+
 ## Desktop agent
 
 - Auto-start is offered only for packaged builds; dev builds use a separate user-data folder.

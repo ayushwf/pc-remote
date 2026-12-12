@@ -81,7 +81,7 @@ const ui: AgentUi = {
 const platform: Platform = process.platform === 'win32' || process.platform === 'darwin' ? process.platform : 'linux';
 const agent = new AgentService({
   platform,
-  agentVersion: '2.0.0-sim',
+  agentVersion: '2.0.1-sim',
   dryRun: true,
   dryRunNote: 'Simulated PC (scripts/simulated-agent.ts)',
   serverUrl: values.server,

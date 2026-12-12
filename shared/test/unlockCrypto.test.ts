@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createUnlockKeyPair,
   fromBase64url,
+  hkdfSha256,
   openUnlockReply,
   openUnlockRequest,
   passcodeSchema,
   sealUnlockReply,
   sealUnlockRequest,
   toBase64url,
+  unlockKdf,
   unlockKeyFingerprint,
   unlockKeySchema,
   unlockRequestSchema,
@@ -58,5 +60,44 @@ describe('end-to-end unlock encryption', () => {
     const fingerprint = await unlockKeyFingerprint(pc.publicKey);
     expect(fingerprint).toMatch(/^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/);
     expect(await unlockKeyFingerprint(pc.publicKey)).toBe(fingerprint);
+  });
+});
+
+describe('HKDF fallback (for runtimes whose WebCrypto lacks HKDF)', () => {
+  const hex = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+
+  it('matches RFC 5869 test case 1', async () => {
+    const okm = await hkdfSha256(hex('0b'.repeat(22)), hex('000102030405060708090a0b0c'), hex('f0f1f2f3f4f5f6f7f8f9'), 42);
+    expect(Buffer.from(okm).toString('hex')).toBe(
+      '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865',
+    );
+  });
+
+  it('gives the same key as WebCrypto HKDF', async () => {
+    const ikm = crypto.getRandomValues(new Uint8Array(32));
+    const salt = crypto.getRandomValues(new Uint8Array(130));
+    const info = new TextEncoder().encode('pc-remote unlock v1');
+    const material = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+    const native = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, material, 256));
+    expect(await hkdfSha256(ikm, salt, info, 32)).toEqual(native);
+  });
+
+  it('a PC without WebCrypto HKDF still opens what a normal phone sealed, and vice versa', async () => {
+    const pc = await createUnlockKeyPair();
+    const { request, channel } = await sealUnlockRequest(pc.publicKey, 'device-1', { pin: '2580', ts: 1 });
+    const realImportKey = crypto.subtle.importKey.bind(crypto.subtle) as (...args: unknown[]) => Promise<unknown>;
+    // As in a runtime whose WebCrypto has no HKDF: importing an HKDF key fails.
+    const spy = vi.spyOn(crypto.subtle, 'importKey').mockImplementation(((...args: unknown[]) =>
+      args[2] === 'HKDF' ? Promise.reject(new Error('Unrecognized algorithm name')) : realImportKey(...args)) as typeof crypto.subtle.importKey);
+    try {
+      const opened = await openUnlockRequest(pc, 'device-1', request);
+      expect(opened.payload).toEqual({ pin: '2580', ts: 1 });
+      expect(unlockKdf).toBe('hmac');
+      const reply = await sealUnlockReply(opened.channel, { token: 't', expiresIn: 1 });
+      spy.mockRestore();
+      expect(await openUnlockReply(channel, reply)).toEqual({ token: 't', expiresIn: 1 });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

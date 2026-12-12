@@ -39,12 +39,28 @@ const common = {
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
+// The passcode worker (argon2id off the main thread) is bundled first and embedded as a string, so
+// it runs with `new Worker(source, { eval: true })` and needs no separate file inside app.asar.
+const workerBuild = await build({
+  ...common,
+  entryPoints: [path.join(root, 'src/core/argon2Worker.ts')],
+  outfile: path.join(dist, 'argon2Worker.js'), // not written: embedded below
+  write: false,
+  sourcemap: false,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+});
+const workerSource = workerBuild.outputFiles.find((file) => file.path.endsWith('.js'))?.text;
+if (!workerSource) throw new Error('[build] the passcode worker bundle is missing');
+
 await Promise.all([
   // Main process (Node.js + Electron APIs).
   build({
     ...common,
     entryPoints: [path.join(root, 'src/main/main.ts')],
     outfile: path.join(dist, 'main.js'),
+    define: { ...define, __PCREMOTE_ARGON2_WORKER__: JSON.stringify(workerSource) },
     platform: 'node',
     format: 'cjs',
     target: 'node22',

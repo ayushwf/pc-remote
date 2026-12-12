@@ -16,6 +16,7 @@ import {
 import { describeError } from '../core/executor.ts';
 import { consoleSink, createLogger } from '../core/logger.ts';
 import { currentPlatform } from '../core/platform/index.ts';
+import { createWorkerHasher } from '../core/passcodeWorker.ts';
 import { createProcessRunner } from '../core/runner.ts';
 import { applyAutoStart, autoStartSupported, HIDDEN_ARG } from './autostart.ts';
 import { SafeStorageCredentialStore } from './credentials.ts';
@@ -27,6 +28,9 @@ import { PasscodeFile } from './passcodeFile.ts';
 import { FileStateStore } from './stateFile.ts';
 import { AppTray } from './tray.ts';
 import { createMainWindow } from './windows.ts';
+
+/** The bundled passcode worker (scripts/build.mjs); absent when run from sources. */
+declare const __PCREMOTE_ARGON2_WORKER__: string | undefined;
 
 // Development builds keep their data apart from an installed copy.
 if (!IS_PRODUCTION_BUILD) app.setPath('userData', path.join(app.getPath('appData'), 'PC Remote (dev)'));
@@ -95,6 +99,15 @@ async function start(): Promise<void> {
     runner: createProcessRunner(),
     stateStore: new FileStateStore(path.join(userData, 'state.json'), logger),
     passcodeStore: new PasscodeFile(userData, logger),
+    // argon2id runs in a worker thread: Electron's Node has no working built-in argon2 (BoringSSL),
+    // and the pure-JavaScript one would otherwise block this process for about half a second.
+    ...(typeof __PCREMOTE_ARGON2_WORKER__ === 'string'
+      ? {
+          passcodeHasher: createWorkerHasher(__PCREMOTE_ARGON2_WORKER__, {
+            onError: (err) => logger.warn(`Passcode worker failed, hashing in-process instead: ${describeError(err)}`),
+          }),
+        }
+      : {}),
     paused: settings.get().paused,
     onPausedChange: (paused) => settings.update({ paused }),
     onPaired: (name) => {

@@ -355,7 +355,7 @@ $env:PCREMOTE_SERVER_URL = "https://remote.example.com"
 npm run agent:dist:win
 ```
 
-The installer is written to **`agent/release/PC-Remote-Setup-2.0.0.exe`**. `PCREMOTE_SERVER_URL`
+The installer is written to **`agent/release/PC-Remote-Setup-2.0.1.exe`**. `PCREMOTE_SERVER_URL`
 becomes the default server address in the app, and users can still change it there. Without it,
 the build defaults to `http://localhost:8080` and prints a warning.
 
@@ -393,7 +393,7 @@ the build defaults to `http://localhost:8080` and prints a warning.
    migration runs automatically on start and only adds columns and a table: accounts, paired PCs
    and the command history stay as they are.
 2. **Phones** pick up the new app by themselves (it is a PWA): reopen it, or pull to refresh.
-3. **PCs:** run `PC-Remote-Setup-2.0.0.exe` over the old version. The PC stays signed in and
+3. **PCs:** run `PC-Remote-Setup-2.0.1.exe` (or newer) over the old version. The PC stays signed in and
    paired. PC Remote then suggests a passcode (recommended); until you set one, the PC keeps
    working as before. PCs that are not updated yet keep working with the 1.x features, and the
    phone shows "needs the newest PC Remote" for the new ones.
@@ -524,6 +524,11 @@ Docker Compose itself reads three values from `.env` (see
   and 24 hours, enforced on the PC with a notification each time. Changing or resetting it is only
   possible in the PC app, and revokes every unlock. The phone remembers each PC's key and warns if
   it changes; both screens show the same security code to compare.
+* **Passcode hashing in the PC app:** Electron's Node is built on BoringSSL, whose built-in argon2
+  throws "not supported", so the app uses the audited pure-JavaScript argon2id from
+  `@noble/hashes` (same parameters and output, so hashes stay valid either way) in a worker
+  thread. The Windows installer workflow runs all passcode crypto inside the real Electron runtime
+  before building (`npm run check:electron-crypto -w @pc-remote/agent`).
 * **Browser tabs (2.0):** off by default, switched on only in the PC app after a confirmation (the
   phone has no way to do it), needs a passcode, read-only, announced on the PC every time, and the
   titles are never stored on the server.

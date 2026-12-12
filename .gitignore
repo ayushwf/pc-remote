@@ -5,6 +5,7 @@ node_modules/
 dist/
 web/dev-dist/
 agent/release/
+agent/.check/
 *.tsbuildinfo
 coverage/
 

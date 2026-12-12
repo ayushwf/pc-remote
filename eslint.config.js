@@ -13,6 +13,7 @@ export default defineConfig(
     '**/dev-dist/',
     '**/release/',
     '**/coverage/',
+    'agent/.check/',
     'server/src/generated/',
     'server/test/.tmp/',
   ]),

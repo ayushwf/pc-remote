@@ -443,7 +443,7 @@ function createAgent(pc: SimulatedPc, serverUrl: string): AgentService {
   };
   return new AgentService({
     platform: PLATFORM,
-    agentVersion: '2.0.0-e2e',
+    agentVersion: '2.0.1-e2e',
     dryRun: true,
     dryRunNote: 'End-to-end test',
     serverUrl,

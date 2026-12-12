@@ -66,14 +66,45 @@ export async function createUnlockKeyPair(): Promise<UnlockKeyPair> {
   return { publicKey: toBase64url(publicKey), privateKey: toBase64url(privateKey) };
 }
 
+/**
+ * RFC 5869 HKDF with SHA-256, built from WebCrypto HMAC alone. Same output as WebCrypto's HKDF;
+ * used only where a runtime's WebCrypto has no HKDF (some embedded runtimes lack algorithms).
+ */
+export async function hkdfSha256(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Promise<Uint8Array<ArrayBuffer>> {
+  const hmac = async (key: Uint8Array, data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> => {
+    // An empty salt means HashLen zero bytes (RFC 5869, section 2.2).
+    const raw = concat(key.length > 0 ? key : new Uint8Array(32), new Uint8Array(0));
+    const imported = await subtle().importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return new Uint8Array(await subtle().sign('HMAC', imported, concat(data, new Uint8Array(0))));
+  };
+  const prk = await hmac(salt, ikm);
+  const okm = new Uint8Array(new ArrayBuffer(length));
+  let block: Uint8Array = new Uint8Array(0);
+  for (let counter = 1, offset = 0; offset < length; counter += 1) {
+    block = await hmac(prk, concat(concat(block, info), Uint8Array.of(counter)));
+    okm.set(block.subarray(0, Math.min(block.length, length - offset)), offset);
+    offset += block.length;
+  }
+  return okm;
+}
+
+/** Which HKDF this runtime uses: WebCrypto's own, or the HMAC-based fallback. */
+export let unlockKdf: 'webcrypto' | 'hmac' = 'webcrypto';
+
 async function deriveChannelKey(privateKey: CryptoKey, peerPublic: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   const peer = await subtle().importKey('raw', peerPublic, CURVE, false, []);
   const secret = await subtle().deriveBits({ name: 'ECDH', public: peer }, privateKey, 256);
-  const material = await subtle().importKey('raw', secret, 'HKDF', false, ['deriveKey']);
-  return subtle().deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: HKDF_INFO }, material, { name: 'AES-GCM', length: 256 }, false, [
-    'encrypt',
-    'decrypt',
-  ]);
+  try {
+    const material = await subtle().importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+    return await subtle().deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: HKDF_INFO }, material, { name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+  } catch {
+    unlockKdf = 'hmac';
+    const okm = await hkdfSha256(new Uint8Array(secret), salt, HKDF_INFO, 32);
+    return subtle().importKey('raw', okm, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  }
 }
 
 async function seal(key: CryptoKey, additionalData: Uint8Array<ArrayBuffer>, payload: unknown): Promise<Sealed> {

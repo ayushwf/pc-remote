@@ -37,7 +37,7 @@ import { CommandExecutor, describeError, DRY_RUN_TRACK, type ExecutionOutcome } 
 import { createDriver, type DriverOptions, type PlatformDriver } from './platform/index.ts';
 import { createExec } from './runner.ts';
 import { MemoryPasscodeStore, PasscodeManager, type PasscodeStore, type UnlockAnswer } from './passcode.ts';
-import type { Argon2Params } from './passcodeHash.ts';
+import type { Argon2Params, PasscodeHasher } from './passcodeHash.ts';
 import { type AgentStateStore, MemoryStateStore } from './stateStore.ts';
 import { SystemInfo } from './systemInfo.ts';
 import type { AgentUi, Logger, ProcessRunner } from './types.ts';
@@ -69,6 +69,8 @@ export interface AgentServiceOptions {
   passcodeStore?: PasscodeStore;
   /** argon2id cost (tests use a cheap one). */
   argon2?: Argon2Params;
+  /** Where argon2id runs; the PC app passes a worker-thread hasher. Default: in-process. */
+  passcodeHasher?: PasscodeHasher;
 }
 
 export interface AuthInput {
@@ -159,6 +161,7 @@ export class AgentService {
     this.passcode = new PasscodeManager({
       store: options.passcodeStore ?? new MemoryPasscodeStore(),
       ...(options.argon2 ? { argon2: options.argon2 } : {}),
+      ...(options.passcodeHasher ? { hasher: options.passcodeHasher } : {}),
       events: {
         onFailedAttempt: (attemptsLeft) => {
           this.recordActivity('passcode_failed');

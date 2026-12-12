@@ -45,6 +45,12 @@ jobs:
       - run: npm run build -w @pc-remote/web
       - run: npm test
 
+      # Electron's Node is built on BoringSSL, not OpenSSL: run the passcode crypto (argon2id,
+      # ECDH, HKDF, AES-GCM, the worker thread) inside the real Electron runtime before shipping.
+      - name: Check the passcode crypto inside Electron
+        run: npm run check:electron-crypto -w @pc-remote/agent
+        timeout-minutes: 10
+
       - name: Build the installer
         run: npm run agent:dist:win
         env:
