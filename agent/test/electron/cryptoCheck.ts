@@ -8,6 +8,7 @@
  * installer workflow runs it before building. Exit code 0 = every check passed.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { App } from 'electron';
 import {
@@ -204,6 +205,11 @@ async function run(): Promise<number> {
 
   for (const result of results) print(`  [${result.ok ? 'ok' : 'FAIL'}] ${result.name}${result.detail ? `  (${result.detail})` : ''}`);
   const failed = results.filter((result) => !result.ok).length;
+  // A report file as well: the runner checks which kind of process really ran the checks.
+  const reportFile = process.env.PCREMOTE_CHECK_REPORT;
+  if (reportFile) {
+    writeFileSync(reportFile, JSON.stringify({ electron: process.versions.electron ?? null, processType: process.type ?? 'node', results }));
+  }
   print(failed ? `${failed} of ${results.length} checks FAILED` : `${results.length}/${results.length} checks passed`);
   return failed ? 1 : 0;
 }
