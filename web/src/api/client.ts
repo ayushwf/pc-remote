@@ -28,6 +28,8 @@ import type { z } from 'zod';
 export interface ApiErrorDetails {
   attemptsLeft?: number;
   lockedUntil?: string;
+  /** Why the PC could not read an unlock request. */
+  reason?: string;
 }
 
 export class ApiError extends Error {
@@ -58,6 +60,8 @@ const NETWORK_ERROR = 'Cannot reach the server. Check your internet connection.'
 export class ApiClient {
   private accessToken: string | null = null;
   private accessTokenExpiresAt = 0;
+  /** The server's clock minus this phone's (ms), learned from the Date header of its answers. */
+  private clockOffset = 0;
   private refreshing: Promise<RefreshOutcome> | null = null;
   private currentUser: UserDto | null = null;
   private readonly listeners = new Set<(user: UserDto | null) => void>();
@@ -95,11 +99,37 @@ export class ApiClient {
   }
 
   private async send(path: string, init: RequestInit): Promise<Response> {
+    const sentAt = Date.now();
+    let response: Response;
     try {
-      return await this.fetchImpl(`${this.baseUrl}${path}`, { credentials: 'include', ...init });
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, { credentials: 'include', ...init });
     } catch {
       throw new ApiError(0, 'network_error', NETWORK_ERROR);
     }
+    this.noteServerDate(response, sentAt);
+    return response;
+  }
+
+  /**
+   * The time by the server's clock. A phone's own clock can be off by minutes or hours; the PC
+   * checks an unlock request's time stamp against the server's clock, so the phone uses it too.
+   */
+  serverNow(): number {
+    return Date.now() + this.clockOffset;
+  }
+
+  /** The server's clock minus this phone's, in ms (0 until the server has answered once). */
+  get serverClockOffset(): number {
+    return this.clockOffset;
+  }
+
+  private noteServerDate(response: Response, sentAt: number): void {
+    const header = response.headers.get('date');
+    const date = header ? Date.parse(header) : Number.NaN;
+    if (!Number.isFinite(date)) return;
+    // The header has whole seconds: the server answered within [date, date + 1 s), between
+    // sending and receiving here.
+    this.clockOffset = date + 500 - (sentAt + Date.now()) / 2;
   }
 
   private async refreshNow(): Promise<RefreshOutcome> {

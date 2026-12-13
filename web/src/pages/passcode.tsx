@@ -95,7 +95,9 @@ export function PasscodeGate({ device }: { device: DeviceDto }) {
 
   const reported = device.passcode?.lockedUntil ? Date.parse(device.passcode.lockedUntil) : 0;
   const lockedUntil = Math.max(reported, lockedLocally ?? 0);
-  const locked = lockedUntil > now;
+  // Lockout times are by the server's clock; this phone's own clock may be off.
+  const serverNow = now + api.serverClockOffset;
+  const locked = lockedUntil > serverNow;
   const pinned = pinnedKeyOf(device.id);
   const keyChanged = pinned !== null && device.unlockKey !== null && pinned !== device.unlockKey && acceptedKey !== device.unlockKey;
 
@@ -119,7 +121,9 @@ export function PasscodeGate({ device }: { device: DeviceDto }) {
     setBusy(true);
     setError(null);
     try {
-      const { request, channel } = await sealUnlockRequest(key, device.id, { pin: digits, ts: Date.now() });
+      // Time-stamped by the server's clock: the PC checks the age against it, so a wrong clock on
+      // this phone or on the PC does not matter.
+      const { request, channel } = await sealUnlockRequest(key, device.id, { pin: digits, ts: Math.round(api.serverNow()) });
       const sealed = await api.unlock(device.id, request);
       const grant = unlockGrantSchema.parse(await openUnlockReply(channel, sealed));
       pinKey(device.id, key);
@@ -129,6 +133,13 @@ export function PasscodeGate({ device }: { device: DeviceDto }) {
       haptics.error();
       if (err instanceof ApiError) {
         if (err.code === 'passcode_locked' && err.details.lockedUntil) setLockedLocally(Date.parse(err.details.lockedUntil));
+        // The PC's key is not the one this phone used: fetch the current one for the next try.
+        if (err.details.reason === 'key_mismatch') {
+          void api.listDevices().then(
+            (devices) => store.setDevices(devices),
+            () => undefined,
+          );
+        }
         setError(err.message);
       } else {
         setError('Could not unlock. Check the connection and try again.');
@@ -212,7 +223,7 @@ export function PasscodeGate({ device }: { device: DeviceDto }) {
       {locked ? (
         <p className="notice warn" role="status">
           <Lock size={16} aria-hidden="true" />
-          <span>Too many wrong passcodes. Try again in {formatCountdown(lockedUntil - now)}.</span>
+          <span>Too many wrong passcodes. Try again in {formatCountdown(lockedUntil - serverNow)}.</span>
         </p>
       ) : (
         <ErrorMessage>{error}</ErrorMessage>

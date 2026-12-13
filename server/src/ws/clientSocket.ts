@@ -66,6 +66,10 @@ export function handleClientSocket(socket: WebSocket, ctx: AppContext, log: Fast
         features: device.features,
         keepAwake: device.keepAwake,
         scheduled: device.scheduled,
+        // The PC's current unlock key too: a phone that reconnects must not keep an old one.
+        passcode: device.passcode,
+        unlockKey: device.unlockKey,
+        tabsSharing: device.tabsSharing,
       });
       if (device.nowPlaying) send(socket, { type: 'device_media', deviceId: device.id, nowPlaying: device.nowPlaying });
     }

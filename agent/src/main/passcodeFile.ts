@@ -7,12 +7,13 @@
  * passcode off. Anyone who can read this user's files is at the PC anyway, and resetting the
  * passcode there is allowed by design.
  */
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { type PasscodeRecord, passcodeRecordSchema, type PasscodeStore } from '../core/passcode.ts';
 import type { Logger } from '../core/types.ts';
 import { osEncryptionAvailable } from './credentials.ts';
+import { replaceFile } from './replaceFile.ts';
 
 export class PasscodeFile implements PasscodeStore {
   private readonly encrypted: boolean;
@@ -55,7 +56,7 @@ export class PasscodeFile implements PasscodeStore {
       await mkdir(this.directory, { recursive: true });
       const tmp = `${this.file}.tmp`;
       await writeFile(tmp, this.encrypted ? safeStorage.encryptString(text) : text, { mode: 0o600 });
-      await rename(tmp, this.file);
+      await replaceFile(tmp, this.file);
       if (!this.encrypted) await chmod(this.file, 0o600).catch(() => undefined);
     });
     this.queue = write.catch(() => undefined);

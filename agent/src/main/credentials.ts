@@ -4,11 +4,12 @@
  * encryption is available the token is kept in memory only and the user signs in again
  * after a restart.
  */
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { type CredentialStore, type StoredCredentials, storedCredentialsSchema } from '../core/credentials.ts';
 import type { Logger } from '../core/types.ts';
+import { replaceFile } from './replaceFile.ts';
 
 export function osEncryptionAvailable(): boolean {
   if (!safeStorage.isEncryptionAvailable()) return false;
@@ -60,7 +61,7 @@ export class SafeStorageCredentialStore implements CredentialStore {
     await mkdir(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     await writeFile(tmp, safeStorage.encryptString(JSON.stringify(credentials)), { mode: 0o600 });
-    await rename(tmp, this.file);
+    await replaceFile(tmp, this.file);
   }
 
   async clear(): Promise<void> {

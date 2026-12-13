@@ -1,7 +1,8 @@
 # Runs the passcode crypto (argon2id, the hashing worker thread, ECDH P-256, HKDF, AES-GCM) inside
 # the real Electron runtime on a Windows runner, as Electron's Node and as an Electron main
-# process, without building or publishing anything. The "Windows installer" workflow runs the
-# same check before every build. Run it from the Actions tab.
+# process, then a whole unlock from the phone app in a real Chromium to the PC app's service in
+# Electron, without building an installer or publishing anything. The "Windows installer"
+# workflow runs the same checks before every build. Run it from the Actions tab.
 name: Electron crypto check
 
 on:
@@ -28,4 +29,10 @@ jobs:
 
       - name: Check the passcode crypto inside Electron
         run: npm run check:electron-crypto -w @pc-remote/agent
+        timeout-minutes: 10
+
+      - name: Install Chromium for the browser test
+        run: npx playwright install chromium
+      - name: Unlock a PC from the phone app (Chromium -> server -> Electron)
+        run: npm run test:browser-unlock
         timeout-minutes: 10

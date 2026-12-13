@@ -36,12 +36,13 @@ function lockedDevice(overrides: Partial<DeviceDto> = {}): DeviceDto {
 }
 
 /** What the PC does with an unlock request (only for the right passcode). */
-function pcAnswers(options: { expiresIn?: number; seen?: unknown[] } = {}) {
+function pcAnswers(options: { expiresIn?: number; seen?: unknown[]; stamps?: number[] } = {}) {
   return async (call: RecordedCall) => {
     options.seen?.push(call.body);
     const request = unlockRequestSchema.parse(call.body);
     const { payload, channel } = await openUnlockRequest(pc, 'dev-1', request);
-    const { pin } = unlockPayloadSchema.parse(payload);
+    const { pin, ts } = unlockPayloadSchema.parse(payload);
+    options.stamps?.push(ts);
     if (pin !== PIN) return apiError(403, 'wrong_passcode', 'Wrong passcode. 4 attempts left before it locks.');
     return json(200, { sealed: await sealUnlockReply(channel, { token: TOKEN, expiresIn: options.expiresIn ?? 300_000 }) });
   };
@@ -93,6 +94,37 @@ describe('passcode on the phone', () => {
       ]),
     );
     expect(screen.getByRole('button', { name: /^Unlocked for \d+:\d{2}\. Lock now$/ })).toBeInTheDocument();
+  });
+
+  it("time-stamps the request by the server's clock, not this phone's", async () => {
+    const stamps: number[] = [];
+    const skew = -(13 * 60 + 30) * 60_000;
+    const { user } = await open(lockedDevice(), (b) => {
+      b.overrides.set('POST /api/devices/dev-1/unlock', pcAnswers({ stamps }));
+      b.overrides.set('GET /api/devices', () => {
+        const response = json(200, { devices: [lockedDevice()] });
+        response.headers.set('date', new Date(Date.now() + skew).toUTCString());
+        return response;
+      });
+    });
+    await typePin(user, PIN);
+    await user.click(screen.getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByRole('heading', { name: 'Power' })).toBeInTheDocument();
+    expect(stamps).toHaveLength(1);
+    expect(Math.abs((stamps[0] ?? 0) - (Date.now() + skew))).toBeLessThan(2_000);
+  });
+
+  it("fetches the PC's current key when the PC says the phone used an outdated one", async () => {
+    const { user, backend } = await open(lockedDevice(), (b) =>
+      b.overrides.set('POST /api/devices/dev-1/unlock', () =>
+        json(400, { error: { code: 'bad_request', message: 'The PC could not decrypt the request.', details: { reason: 'key_mismatch' } } }),
+      ),
+    );
+    const before = backend.callsTo('GET', '/api/devices').length;
+    await typePin(user, PIN);
+    await user.click(screen.getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByText('The PC could not decrypt the request.')).toBeInTheDocument();
+    await waitFor(() => expect(backend.callsTo('GET', '/api/devices').length).toBe(before + 1));
   });
 
   it('says how many attempts are left after a wrong passcode', async () => {

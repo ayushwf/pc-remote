@@ -6,6 +6,7 @@ import type { z } from 'zod';
 export interface HttpErrorDetails {
   attemptsLeft?: number;
   lockedUntil?: string;
+  reason?: string;
 }
 
 export class HttpError extends Error {

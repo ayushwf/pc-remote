@@ -91,8 +91,7 @@ export async function hkdfSha256(ikm: Uint8Array, salt: Uint8Array, info: Uint8A
 /** Which HKDF this runtime uses: WebCrypto's own, or the HMAC-based fallback. */
 export let unlockKdf: 'webcrypto' | 'hmac' = 'webcrypto';
 
-async function deriveChannelKey(privateKey: CryptoKey, peerPublic: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  const peer = await subtle().importKey('raw', peerPublic, CURVE, false, []);
+async function deriveChannelKey(privateKey: CryptoKey, peer: CryptoKey, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   const secret = await subtle().deriveBits({ name: 'ECDH', public: peer }, privateKey, 256);
   try {
     const material = await subtle().importKey('raw', secret, 'HKDF', false, ['deriveKey']);
@@ -104,6 +103,41 @@ async function deriveChannelKey(privateKey: CryptoKey, peerPublic: Uint8Array<Ar
     unlockKdf = 'hmac';
     const okm = await hkdfSha256(new Uint8Array(secret), salt, HKDF_INFO, 32);
     return subtle().importKey('raw', okm, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  }
+}
+
+function importPublicKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return subtle().importKey('raw', raw, CURVE, false, []);
+}
+
+/** Which step of opening an unlock request failed. */
+export type UnlockOpenStep = 'pc_key' | 'phone_key' | 'key_agreement' | 'decrypt' | 'payload';
+
+/**
+ * Why a request could not be opened, safe to log: the message names the failing step and the
+ * runtime's error type, never a key, the passcode or any decrypted text.
+ */
+export class UnlockOpenError extends Error {
+  readonly step: UnlockOpenStep;
+
+  constructor(step: UnlockOpenStep, message: string, cause?: unknown) {
+    super(cause === undefined ? message : `${message} (${describeCryptoError(cause)})`, { cause });
+    this.name = 'UnlockOpenError';
+    this.step = step;
+  }
+}
+
+/** A WebCrypto error's type and message (they describe the failure, not the data). */
+function describeCryptoError(error: unknown): string {
+  const text = error instanceof Error ? (error.message ? `${error.name}: ${error.message}` : error.name) : 'unknown error';
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+}
+
+async function step<T>(name: UnlockOpenStep, message: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw new UnlockOpenError(name, message, error);
   }
 }
 
@@ -127,21 +161,41 @@ export async function sealUnlockRequest(
   const pcPublic = fromBase64url(pcPublicKey);
   const ephemeral = await subtle().generateKey(CURVE, true, ['deriveBits']);
   const epk = new Uint8Array(await subtle().exportKey('raw', ephemeral.publicKey));
-  const key = await deriveChannelKey(ephemeral.privateKey, pcPublic, concat(epk, pcPublic));
+  const key = await deriveChannelKey(ephemeral.privateKey, await importPublicKey(pcPublic), concat(epk, pcPublic));
   const sealed = await seal(key, aad('request', deviceId), payload);
   return { request: { epk: toBase64url(epk), ...sealed }, channel: { key, deviceId } };
 }
 
-/** PC: decrypts a request sealed for its key; throws if it was not (or was tampered with). */
+/**
+ * PC: decrypts a request sealed for its key and id. Throws an UnlockOpenError naming the step
+ * that failed if it was not (or was altered on the way).
+ */
 export async function openUnlockRequest(
   keys: UnlockKeyPair,
   deviceId: string,
   request: UnlockRequest,
 ): Promise<{ payload: unknown; channel: UnlockChannel }> {
-  const privateKey = await subtle().importKey('pkcs8', fromBase64url(keys.privateKey), CURVE, false, ['deriveBits']);
+  const privateKey = await step('pc_key', "this PC's own unlock key could not be loaded", () =>
+    subtle().importKey('pkcs8', fromBase64url(keys.privateKey), CURVE, false, ['deriveBits']),
+  );
   const epk = fromBase64url(request.epk);
-  const key = await deriveChannelKey(privateKey, epk, concat(epk, fromBase64url(keys.publicKey)));
-  const payload = await open(key, aad('request', deviceId), request);
+  const peer = await step('phone_key', "the phone's one-time key is not a valid P-256 public key", () => importPublicKey(epk));
+  const key = await step('key_agreement', 'the key agreement (ECDH P-256 + HKDF-SHA-256) failed', () =>
+    deriveChannelKey(privateKey, peer, concat(epk, fromBase64url(keys.publicKey))),
+  );
+  const kdf = unlockKdf === 'webcrypto' ? 'WebCrypto HKDF' : 'HMAC-based HKDF';
+  const plain = await step(
+    'decrypt',
+    `AES-GCM authentication failed: the request was not encrypted for this PC's current key and device id, or it was altered on the way (key derivation: ${kdf})`,
+    () => subtle().decrypt({ name: 'AES-GCM', iv: fromBase64url(request.iv), additionalData: aad('request', deviceId) }, key, fromBase64url(request.ct)),
+  );
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decoder.decode(plain)) as unknown;
+  } catch {
+    // Never the parser's message: it quotes the text, which holds the passcode.
+    throw new UnlockOpenError('payload', 'the decrypted request is not JSON');
+  }
   return { payload, channel: { key, deviceId } };
 }
 

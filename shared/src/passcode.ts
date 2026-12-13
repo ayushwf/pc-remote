@@ -82,6 +82,18 @@ export type UnlockGrant = z.infer<typeof unlockGrantSchema>;
 export const UNLOCK_OUTCOMES = ['ok', 'wrong', 'locked', 'not_set', 'invalid'] as const;
 export type UnlockOutcome = (typeof UNLOCK_OUTCOMES)[number];
 
+/**
+ * Why a PC answered 'invalid' (sent by PC Remote 2.0.2 and newer; older PCs send no reason).
+ *   key_mismatch  not encrypted for this PC's current key and id (an outdated key on the phone)
+ *   clock         the phone's and the PC's clocks differ by more than 5 minutes
+ *   replay        this exact request was already used
+ *   bad_request   decrypted, but not a passcode request (the phone app is outdated)
+ *   no_key        the PC has no usable key of its own
+ *   error         the PC failed while checking it (see its log)
+ */
+export const UNLOCK_INVALID_REASONS = ['key_mismatch', 'clock', 'replay', 'bad_request', 'no_key', 'error'] as const;
+export type UnlockInvalidReason = (typeof UNLOCK_INVALID_REASONS)[number];
+
 /** Refusals by the PC (also matched by the phone to show the keypad again). */
 export const UNLOCK_REQUIRED_MESSAGE = 'This PC is locked. Enter its passcode on your phone to control it.';
 export const PASSCODE_NOT_SET_MESSAGE = 'Set a passcode in PC Remote on this PC before controlling it from your phone.';

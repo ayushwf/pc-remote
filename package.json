@@ -1,6 +1,6 @@
 {
   "name": "pc-remote",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "Control your PC from your phone, from anywhere: relay server, desktop agent and installable phone web app.",
   "license": "MIT",
@@ -27,6 +27,7 @@
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "npm run test --workspaces",
     "test:e2e": "tsx e2e/run.ts",
+    "test:browser-unlock": "tsx e2e/browser-unlock.ts",
     "db:migrate": "npm run db:migrate -w @pc-remote/server",
     "agent:dist:win": "npm run dist:win -w @pc-remote/agent",
     "icons": "tsx scripts/generate-icons.ts",
@@ -39,6 +40,7 @@
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.0",
+    "playwright": "1.65.2",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.75.0",

@@ -20,6 +20,7 @@ import { MemoryCredentialStore, type StoredCredentials } from '../src/core/crede
 import { DRY_RUN_TRACK } from '../src/core/executor.ts';
 import { silentLogger } from '../src/core/logger.ts';
 import { MemoryStateStore } from '../src/core/stateStore.ts';
+import type { Logger } from '../src/core/types.ts';
 import { fakeUi, mockRunner } from './helpers.ts';
 
 type Json = Record<string, unknown>;
@@ -104,7 +105,9 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 
 const CONFIG = { webUrl: 'http://web.test', serverVersion: '1.0.0', commandTtlSeconds: 60, pairingCodeTtlSeconds: 300 };
 
-async function setup(options: { credentials?: StoredCredentials | null; fetchImpl?: typeof fetch; stateStore?: MemoryStateStore } = {}) {
+async function setup(
+  options: { credentials?: StoredCredentials | null; fetchImpl?: typeof fetch; stateStore?: MemoryStateStore; logger?: Logger } = {},
+) {
   const relay = await startRelay();
   cleanups.push(() => relay.close());
   const store = new MemoryCredentialStore(
@@ -122,7 +125,7 @@ async function setup(options: { credentials?: StoredCredentials | null; fetchImp
     serverUrl: relay.url,
     credentials: store,
     ui,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
     runner,
     hostname: 'TEST-PC',
     osVersion: '10.0.26100',
@@ -500,6 +503,52 @@ describe('agent service, passcode', () => {
     await service.setPasscode('2468');
     const after = await connection.inbox.next((m) => m.type === 'heartbeat' && (m.passcode as { set?: boolean } | undefined)?.set === true);
     expect(JSON.stringify(after)).not.toContain('2468');
+  });
+
+  it("goes by the server's clock, however wrong this PC's own clock is", async () => {
+    const warnings: string[] = [];
+    const logger: Logger = { ...silentLogger, warn: (message) => warnings.push(message) };
+    const { relay, service } = await setup({ logger });
+    await service.init();
+    await service.setPasscode('482915');
+    // The server is 13 h 30 min ahead of this PC (a PC set to the wrong time zone).
+    const SKEW = (13 * 60 + 30) * 60_000;
+    const serverNow = () => Date.now() + SKEW;
+    const connection = await relay.nextConnection();
+    const auth = await connection.inbox.next((m) => m.type === 'auth');
+    connection.send({ type: 'auth_ok', deviceId: 'dev-1', name: 'Test PC', paired: true, heartbeatIntervalMs: 60_000, protocol: 2, serverTime: serverNow() });
+    await vi.waitFor(() => expect(warnings.some((w) => w.startsWith("This PC's clock is 13 h 30 min behind the server's"))).toBe(true));
+
+    const attempt = async (pin: string, requestId: string, age = 0) => {
+      const { request, channel } = await sealUnlockRequest(auth.unlockKey as string, 'dev-1', { pin, ts: serverNow() - age });
+      connection.send({ type: 'unlock', requestId, origin: ORIGIN, request, serverTime: serverNow() });
+      const result = await connection.inbox.next((m) => m.type === 'unlock_result' && m.requestId === requestId);
+      const grant = result.sealed ? unlockGrantSchema.parse(await openUnlockReply(channel, result.sealed as { iv: string; ct: string })) : null;
+      return { ...result, token: grant?.token ?? null };
+    };
+    // Time-stamped by the server's clock, as phones do: accepted although this PC's clock is far off.
+    const unlocked = await attempt('482915', 'u-ok');
+    expect(unlocked).toMatchObject({ outcome: 'ok' });
+    // Older than 5 minutes by the server's clock: refused, and the phone is told why.
+    expect(await attempt('482915', 'u-old', 6 * 60_000)).toMatchObject({ outcome: 'invalid', reason: 'clock' });
+
+    // Commands expire by the server's clock too: on time is run, late is refused (although by this
+    // PC's own clock it would still be 13 hours early).
+    const auth2 = { ...ORIGIN, token: unlocked.token };
+    connection.send({ ...commandMessage('c-1', { type: 'lock', params: {} }), auth: auth2, expiresAt: new Date(serverNow() + 60_000).toISOString() });
+    expect(await connection.inbox.next((m) => m.commandId === 'c-1')).toMatchObject({ success: true });
+    connection.send({ ...commandMessage('c-2', { type: 'lock', params: {} }), auth: auth2, expiresAt: new Date(serverNow() - 11 * 60_000).toISOString() });
+    expect(await connection.inbox.next((m) => m.commandId === 'c-2')).toMatchObject({ success: false, error: expect.stringContaining('arrived too late') as string });
+
+    // A lockout's end is reported in the server's time, so phones show the right countdown.
+    let locked: Record<string, unknown> = {};
+    for (let i = 0; i < 5; i += 1) locked = await attempt('000000', `u-wrong-${i}`);
+    expect(locked.outcome).toBe('locked');
+    expect(Math.abs((locked.lockedUntil as number) - (serverNow() + 5 * 60_000))).toBeLessThan(5_000);
+    const heartbeat = await connection.inbox.next((m) => m.type === 'heartbeat' && typeof (m.passcode as { lockedUntil?: number | null } | undefined)?.lockedUntil === 'number');
+    expect(Math.abs((heartbeat.passcode as { lockedUntil: number }).lockedUntil - (serverNow() + 5 * 60_000))).toBeLessThan(5_000);
+    // This PC's own view (its app and its lockout check) stays in its own time.
+    expect(Math.abs((service.snapshot().passcode.lockedUntil ?? 0) - (Date.now() + 5 * 60_000))).toBeLessThan(5_000);
   });
 
   it('does not require a passcode on a PC that was already paired before the update', async () => {

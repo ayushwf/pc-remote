@@ -13,9 +13,11 @@ import {
   PASSCODE_NOT_SET_MESSAGE,
   type RequestOrigin,
   type Sealed,
+  type UnlockInvalidReason,
   type UnlockRequest,
 } from '@pc-remote/shared';
 import type { Db } from '../db.ts';
+import type { Clock } from '../lib/clock.ts';
 import { HttpError, notFound, notSupported, pcOffline } from '../lib/errors.ts';
 import type { Hub } from '../ws/hub.ts';
 import type { AuditService } from './audit.ts';
@@ -23,6 +25,18 @@ import type { RequestMeta } from './auth.ts';
 
 /** How long to wait for the PC (it checks an argon2id hash, which takes a moment). */
 export const UNLOCK_TIMEOUT_MS = 15_000;
+
+/** What the phone shows when the PC could not read its request (older PCs give no reason). */
+export const UNLOCK_INVALID_MESSAGES: Record<UnlockInvalidReason | 'unknown', string> = {
+  key_mismatch:
+    'The PC could not decrypt the request: this phone used an outdated security key for it. Try again; if it keeps happening, reload the page.',
+  clock: "The phone's and the PC's clocks are more than 5 minutes apart. Turn on automatic date and time on both, then try again.",
+  replay: 'The PC already received this exact request. Try again.',
+  bad_request: 'The PC could not read the request. Reload the page and update PC Remote on the PC, then try again.',
+  no_key: 'The PC has no security key for passcodes. Restart PC Remote on the PC, then try again.',
+  error: 'The PC could not check the passcode. Try again; if it keeps failing, see the PC Remote log on the PC.',
+  unknown: 'The PC could not read the request. Reload the page and try again.',
+};
 
 type Answer = AgentUnlockResultMessage | 'offline' | 'timeout';
 
@@ -39,6 +53,7 @@ export class UnlockService {
     private readonly db: Db,
     private readonly hub: Hub,
     private readonly audit: AuditService,
+    private readonly clock: Clock,
     private readonly timeoutMs = UNLOCK_TIMEOUT_MS,
   ) {}
 
@@ -60,7 +75,8 @@ export class UnlockService {
       timer.unref();
       this.pending.set(requestId, { deviceId, resolve, timer });
     });
-    if (!(await this.hub.sendToAgent(deviceId, { type: 'unlock', requestId, origin, request }))) {
+    const serverTime = this.clock.now().getTime();
+    if (!(await this.hub.sendToAgent(deviceId, { type: 'unlock', requestId, origin, request, serverTime }))) {
       this.settle(requestId, 'offline');
     }
     const result = await answer;
@@ -72,7 +88,7 @@ export class UnlockService {
       userId: origin.userId,
       deviceId,
       ip: meta.ip,
-      detail: { outcome: result.outcome },
+      detail: { outcome: result.outcome, ...(result.reason ? { reason: result.reason } : {}) },
     });
     switch (result.outcome) {
       case 'ok':
@@ -94,7 +110,12 @@ export class UnlockService {
       case 'not_set':
         throw new HttpError(409, 'passcode_not_set', PASSCODE_NOT_SET_MESSAGE);
       case 'invalid':
-        throw new HttpError(400, 'bad_request', 'The PC could not read the request. Reload the page and try again.');
+        throw new HttpError(
+          400,
+          'bad_request',
+          UNLOCK_INVALID_MESSAGES[result.reason ?? 'unknown'],
+          result.reason ? { reason: result.reason } : undefined,
+        );
     }
   }
 

@@ -78,7 +78,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const tokens = new AccessTokenService(config.jwtSecret, config.accessTokenTtlSeconds, clock);
   const activity = new ActivityService(db, clock);
   const commands = new CommandService(db, clock, hub, audit, config, app.log, activity);
-  const unlock = new UnlockService(db, hub, audit);
+  const unlock = new UnlockService(db, hub, audit, clock);
   const devices = new DeviceService(db, clock, hub, audit, commands);
   const pairing = new PairingService(db, clock, hub, audit, devices, config);
   const auth = new AuthService(db, clock, tokens, hub, audit, config);
@@ -123,6 +123,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     allowedHeaders: ['content-type', 'authorization', CLIENT_HEADER],
+    // The phone app reads the server's clock from it (a web app on another origin needs this).
+    exposedHeaders: ['date'],
     maxAge: 600,
   });
 
@@ -156,6 +158,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }
     request.log.error({ err: error }, 'unhandled error');
     return reply.code(500).send({ error: { code: 'internal_error', message: 'Something went wrong' } });
+  });
+
+  // API answers are private and live, never to be cached (the phone app also reads the server's
+  // clock from their Date header). A route may still set its own cache-control.
+  app.addHook('onRequest', (request, reply, done) => {
+    if (request.url.startsWith('/api/')) void reply.header('cache-control', 'no-store');
+    done();
   });
 
   await app.register(metaRoutes);

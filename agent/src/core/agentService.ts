@@ -17,9 +17,11 @@ import {
   type NowPlaying,
   type PairingCodeResponse,
   parseCommandRequest,
+  type PasscodeState,
   passwordSchema,
   type Platform,
   PROTOCOL_VERSION,
+  UNLOCK_REQUEST_MAX_AGE_MS,
   unlockKeyFingerprint,
 } from '@pc-remote/shared';
 import type { ActivityEntry, AgentPhase, AgentSnapshot } from '../contract.ts';
@@ -36,7 +38,7 @@ import type { CredentialStore, StoredCredentials } from './credentials.ts';
 import { CommandExecutor, describeError, DRY_RUN_TRACK, type ExecutionOutcome } from './executor.ts';
 import { createDriver, type DriverOptions, type PlatformDriver } from './platform/index.ts';
 import { createExec } from './runner.ts';
-import { MemoryPasscodeStore, PasscodeManager, type PasscodeStore, type UnlockAnswer } from './passcode.ts';
+import { formatDuration, MemoryPasscodeStore, PasscodeManager, type PasscodeStore, type UnlockAnswer } from './passcode.ts';
 import type { Argon2Params, PasscodeHasher } from './passcodeHash.ts';
 import { type AgentStateStore, MemoryStateStore } from './stateStore.ts';
 import { SystemInfo } from './systemInfo.ts';
@@ -147,6 +149,12 @@ export class AgentService {
   readonly passcode: PasscodeManager;
   private awaitingPairing = false;
   private securityCode: string | null = null;
+  /**
+   * The server's clock minus this PC's (ms), from the server's messages (2.0.2+ servers). Times
+   * shared with the server are converted with it, so a wrong clock on this PC does no harm.
+   */
+  private serverClockOffset = 0;
+  private clockWarning: string | null = null;
   private readonly listeners = new Set<(snapshot: AgentSnapshot) => void>();
   private readonly hostname: string;
   readonly driver: PlatformDriver;
@@ -182,7 +190,8 @@ export class AgentService {
           this.connection?.sendHeartbeatNow();
           this.emit();
         },
-        onRefused: (reason) => options.logger.warn(`Refused ${reason}`),
+        onRefused: (detail) => options.logger.warn(`Refused an unlock request: ${detail}`),
+        onSaveFailed: (err) => options.logger.warn(`Could not save the passcode state (the unlock attempt still counts): ${describeError(err)}`),
       },
     });
     const exec = createExec({ runner: options.runner, dryRun: options.dryRun, logger: options.logger });
@@ -696,7 +705,7 @@ export class AgentService {
         features: this.features,
         keepAwake: this.keepAwake,
         scheduled: this.scheduledState(),
-        passcode: this.passcode.state,
+        passcode: this.reportedPasscodeState(),
         unlockKey: this.passcode.publicKey,
         tabsSharing: this.tabsSharing,
       }),
@@ -707,7 +716,7 @@ export class AgentService {
         features: this.features,
         keepAwake: this.keepAwake,
         scheduled: this.scheduledState(),
-        passcode: this.passcode.state,
+        passcode: this.reportedPasscodeState(),
         unlockKey: this.passcode.publicKey,
         tabsSharing: this.tabsSharing,
       }),
@@ -719,9 +728,10 @@ export class AgentService {
         if (state !== 'online') this.stopMediaWatch();
         this.emit();
       },
-      onAuthenticated: ({ name, paired, protocol }) => {
+      onAuthenticated: ({ name, paired, protocol, serverTime }) => {
         this.deviceName = name;
         this.serverProtocol = protocol;
+        this.noteServerTime(serverTime);
         // A PC that is not paired yet will be paired with this version: it then needs a passcode.
         if (!paired) this.awaitingPairing = true;
         else if (this.awaitingPairing) this.onNewPairing();
@@ -763,16 +773,67 @@ export class AgentService {
 
   private async handleUnlock(message: UnlockMessage): Promise<void> {
     const deviceId = this.credentials?.deviceId;
-    if (!deviceId) return;
+    if (!deviceId) {
+      this.options.logger.warn('Ignored an unlock request: this PC is not signed in');
+      return;
+    }
+    this.options.logger.info('A phone sent an unlock request');
+    this.noteServerTime(message.serverTime);
     let answer: UnlockAnswer;
     try {
-      answer = await this.passcode.unlock(message.request, message.origin, deviceId);
+      answer = await this.passcode.unlock(message.request, message.origin, deviceId, message.serverTime);
+      // The phone compares a lockout's end with the server's clock, not this PC's.
+      if (answer.lockedUntil !== undefined) answer = { ...answer, lockedUntil: this.toServerTime(answer.lockedUntil) };
     } catch (err) {
-      this.options.logger.error(`Unlock check failed: ${describeError(err)}`);
-      answer = { outcome: 'invalid' };
+      this.options.logger.error(`Refused an unlock request: checking it failed on this PC: ${describeError(err)}`);
+      answer = { outcome: 'invalid', reason: 'error' };
     }
-    if (answer.outcome === 'ok') this.options.logger.info('A phone unlocked this PC with the passcode');
+    const log = this.options.logger;
+    switch (answer.outcome) {
+      case 'ok':
+        log.info('A phone unlocked this PC with the passcode');
+        break;
+      case 'wrong':
+        log.info(`A phone sent a wrong passcode (${answer.attemptsLeft ?? 0} attempts left before passcode entry locks)`);
+        break;
+      case 'locked':
+        log.info('Refused an unlock request: passcode entry is locked after too many wrong passcodes');
+        break;
+      case 'not_set':
+        log.info('Refused an unlock request: no passcode is set on this PC');
+        break;
+      case 'invalid':
+        // Already logged with its precise reason.
+        break;
+    }
     this.connection?.send({ type: 'unlock_result', requestId: message.requestId, ...answer });
+  }
+
+  /** Learns how far this PC's clock is from the server's, and says so in the log if it is far off. */
+  private noteServerTime(serverTime: number | undefined): void {
+    if (serverTime === undefined) return;
+    this.serverClockOffset = serverTime - Date.now();
+    const off = Math.abs(this.serverClockOffset);
+    if (off <= UNLOCK_REQUEST_MAX_AGE_MS) {
+      this.clockWarning = null;
+      return;
+    }
+    const warning = `This PC's clock is ${formatDuration(off)} ${this.serverClockOffset > 0 ? 'behind' : 'ahead of'} the server's.`;
+    if (warning === this.clockWarning) return;
+    this.clockWarning = warning;
+    this.options.logger.warn(
+      `${warning} PC Remote corrects for it, but other apps may not: turn on "Set time automatically" and the right time zone in the date and time settings.`,
+    );
+  }
+
+  private toServerTime(pcTime: number): number {
+    return Math.max(0, Math.round(pcTime + this.serverClockOffset));
+  }
+
+  /** The passcode state as the server and phones see it: a lockout's end in the server's time. */
+  private reportedPasscodeState(): PasscodeState {
+    const state = this.passcode.state;
+    return state.lockedUntil === null ? state : { ...state, lockedUntil: this.toServerTime(state.lockedUntil) };
   }
 
   private setPaired(paired: boolean): void {
@@ -803,7 +864,7 @@ export class AgentService {
       outcome = { success: false, error: gate.reason };
     } else if (!parsed.ok) {
       outcome = { success: false, error: `Rejected an invalid command: ${parsed.error}` };
-    } else if (Number.isFinite(expiresAt) && Date.now() > expiresAt + LATE_TOLERANCE_MS) {
+    } else if (Number.isFinite(expiresAt) && Date.now() + this.serverClockOffset > expiresAt + LATE_TOLERANCE_MS) {
       outcome = {
         success: false,
         error: 'The command arrived too late and was not executed. Check that the PC clock is correct.',

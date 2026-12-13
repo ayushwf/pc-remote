@@ -11,6 +11,7 @@ import {
   toBase64url,
   unlockKdf,
   unlockKeyFingerprint,
+  UnlockOpenError,
   unlockKeySchema,
   unlockRequestSchema,
 } from '../src/index.ts';
@@ -45,6 +46,37 @@ describe('end-to-end unlock encryption', () => {
     const bytes = fromBase64url(request.ct);
     bytes[0] = (bytes[0] ?? 0) ^ 1;
     await expect(openUnlockRequest(pc, 'device-1', { ...request, ct: toBase64url(bytes) })).rejects.toThrow();
+  });
+
+  it('names the step that failed, and never quotes keys or decrypted text', async () => {
+    const pc = await createUnlockKeyPair();
+    const other = await createUnlockKeyPair();
+    const { request, channel } = await sealUnlockRequest(pc.publicKey, 'device-1', { pin: '48291573', ts: 1 });
+    const failure = async (keys: typeof pc, deviceId: string, sealed: typeof request) => {
+      const error = await openUnlockRequest(keys, deviceId, sealed).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(UnlockOpenError);
+      const { step, message } = error as UnlockOpenError;
+      for (const secret of ['48291573', pc.privateKey, pc.publicKey, other.privateKey]) expect(message).not.toContain(secret);
+      return { step, message };
+    };
+
+    expect(await failure(other, 'device-1', request)).toMatchObject({ step: 'decrypt', message: expect.stringContaining('AES-GCM authentication failed') as string });
+    expect((await failure(pc, 'device-2', request)).step).toBe('decrypt');
+    expect((await failure({ ...pc, privateKey: 'AAAA' }, 'device-1', request)).step).toBe('pc_key');
+    expect((await failure(pc, 'device-1', { ...request, epk: `B${'A'.repeat(86)}` })).step).toBe('phone_key');
+
+    // Correctly sealed, but not JSON: the parser's message (which would quote the text) stays out.
+    const iv = new Uint8Array(new ArrayBuffer(12));
+    const notJson = new TextEncoder().encode('pin=48291573');
+    const additionalData = new TextEncoder().encode('pc-remote/request/device-1');
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, channel.key, notJson));
+    expect(await failure(pc, 'device-1', { epk: request.epk, iv: toBase64url(iv), ct: toBase64url(ct) })).toEqual({
+      step: 'payload',
+      message: 'the decrypted request is not JSON',
+    });
   });
 
   it('a reply cannot be passed off as a request (directions are bound)', async () => {

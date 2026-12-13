@@ -41,7 +41,7 @@ export interface AgentConnectionOptions {
   /** The server rejected the device token (revoked/unpaired or unknown): stop and sign out. */
   onCredentialsRejected: (reason: 'revoked' | 'unauthorized') => void;
   onStateChange?: (state: ConnectionState, detail: string | null) => void;
-  onAuthenticated?: (info: { deviceId: string; name: string; paired: boolean; protocol: number }) => void;
+  onAuthenticated?: (info: { deviceId: string; name: string; paired: boolean; protocol: number; serverTime?: number }) => void;
   /** v2: the server stored these activity events. */
   onActivityAck?: (ids: string[]) => void;
   /** v2: an end-to-end encrypted unlock request from a phone. */
@@ -197,6 +197,7 @@ export class AgentConnection {
           name: message.name,
           paired: message.paired,
           protocol: message.protocol ?? 1,
+          ...(message.serverTime !== undefined ? { serverTime: message.serverTime } : {}),
         });
         this.startHeartbeats(message.heartbeatIntervalMs);
         this.flushOutbox();

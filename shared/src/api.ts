@@ -230,6 +230,8 @@ export const apiErrorSchema = z.object({
       .object({
         attemptsLeft: z.number().int().nonnegative().optional(),
         lockedUntil: z.string().optional(),
+        /** Why a PC could not read an unlock request (UNLOCK_INVALID_REASONS). */
+        reason: z.string().max(40).optional(),
       })
       .optional(),
   }),

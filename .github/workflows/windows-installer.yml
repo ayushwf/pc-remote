@@ -51,6 +51,15 @@ jobs:
         run: npm run check:electron-crypto -w @pc-remote/agent
         timeout-minutes: 10
 
+      # The whole unlock, as on real devices: the phone app's own code in a real Chromium seals
+      # the passcode, the real server relays it, and the PC app's own service in a real Electron
+      # main process (its encrypted passcode file, argon2id worker) opens and checks it.
+      - name: Install Chromium for the browser test
+        run: npx playwright install chromium
+      - name: Unlock a PC from the phone app (Chromium -> server -> Electron)
+        run: npm run test:browser-unlock -- --no-build
+        timeout-minutes: 10
+
       - name: Build the installer
         run: npm run agent:dist:win
         env:

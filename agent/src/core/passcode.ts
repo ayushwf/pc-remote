@@ -26,6 +26,9 @@ import {
   UNLOCK_REQUEST_MAX_AGE_MS,
   UNLOCK_REQUIRED_MESSAGE,
   UNLOCK_TTL_SECONDS,
+  type UnlockInvalidReason,
+  unlockKeyFingerprint,
+  UnlockOpenError,
   type UnlockOutcome,
   unlockPayloadSchema,
   type UnlockRequest,
@@ -80,6 +83,8 @@ export class MemoryPasscodeStore implements PasscodeStore {
 
 export interface UnlockAnswer {
   outcome: UnlockOutcome;
+  /** With 'invalid': why, for the phone. */
+  reason?: UnlockInvalidReason;
   sealed?: Sealed;
   attemptsLeft?: number;
   lockedUntil?: number;
@@ -93,7 +98,13 @@ export interface PasscodeEvents {
   onChanged?(kind: 'set' | 'changed' | 'reset'): void;
   /** The reported state (set / required / locked) changed. */
   onStateChange?(): void;
-  onRefused?(reason: string): void;
+  /**
+   * An unlock request was refused as invalid. `detail` says precisely why, for the log; it never
+   * contains the passcode, a key or decrypted text.
+   */
+  onRefused?(detail: string, reason: UnlockInvalidReason): void;
+  /** Saving the passcode state failed after an unlock attempt (the attempt itself still counts). */
+  onSaveFailed?(error: unknown): void;
 }
 
 interface TokenEntry {
@@ -206,37 +217,76 @@ export class PasscodeManager {
     this.options.events?.onStateChange?.();
   }
 
-  /** Answers an unlock request from a phone (one attempt at a time). */
-  unlock(request: UnlockRequest, origin: RequestOrigin, deviceId: string): Promise<UnlockAnswer> {
-    const attempt = this.queue.then(() => this.tryUnlock(request, origin, deviceId));
+  /**
+   * Answers an unlock request from a phone (one attempt at a time). `serverTime`: the server's
+   * clock when it relayed the request (2.0.2+ servers), which the request's age is checked
+   * against: phones time-stamp requests with the server's clock, so neither the phone's nor
+   * this PC's own clock has to be right.
+   */
+  unlock(request: UnlockRequest, origin: RequestOrigin, deviceId: string, serverTime?: number): Promise<UnlockAnswer> {
+    const attempt = this.queue.then(() => this.tryUnlock(request, origin, deviceId, serverTime));
     this.queue = attempt.catch(() => undefined);
     return attempt;
   }
 
-  private async tryUnlock(request: UnlockRequest, origin: RequestOrigin, deviceId: string): Promise<UnlockAnswer> {
+  private refuse(reason: UnlockInvalidReason, detail: string): UnlockAnswer {
+    this.options.events?.onRefused?.(detail, reason);
+    return { outcome: 'invalid', reason };
+  }
+
+  private async tryUnlock(request: UnlockRequest, origin: RequestOrigin, deviceId: string, serverTime?: number): Promise<UnlockAnswer> {
     const keys = this.record.keys;
-    if (!keys) return { outcome: 'invalid' };
+    if (!keys) return this.refuse('no_key', 'this PC has no unlock key of its own');
     const now = this.now();
     for (const [key, until] of this.seenKeys) if (until <= now) this.seenKeys.delete(key);
     if (this.seenKeys.has(request.epk)) {
-      this.options.events?.onRefused?.('a repeated unlock request');
-      return { outcome: 'invalid' };
+      return this.refuse('replay', 'this exact request was already received (every request carries its own one-time key)');
     }
 
     let opened: Awaited<ReturnType<typeof openUnlockRequest>>;
     try {
       // Fails unless it was sealed for this PC's key and this PC's id, and not tampered with.
       opened = await openUnlockRequest(keys, deviceId, request);
-    } catch {
-      this.options.events?.onRefused?.('an unlock request that was not sealed for this PC');
-      return { outcome: 'invalid' };
+    } catch (error) {
+      if (!(error instanceof UnlockOpenError)) return this.refuse('error', `opening it failed: ${errorText(error)}`);
+      switch (error.step) {
+        case 'decrypt': {
+          const code = await unlockKeyFingerprint(keys.publicKey);
+          return this.refuse(
+            'key_mismatch',
+            `${error.message}. The phone most likely used an outdated key for this PC, or another PC's id. ` +
+              `This PC: device id ${deviceId}, security code ${code}; the phone shows the code it used under the keypad`,
+          );
+        }
+        case 'pc_key':
+          return this.refuse('no_key', error.message);
+        case 'key_agreement':
+          return this.refuse('error', error.message);
+        case 'phone_key':
+        case 'payload':
+          return this.refuse('bad_request', error.message);
+      }
     }
     this.seenKeys.set(request.epk, now + 2 * UNLOCK_REQUEST_MAX_AGE_MS);
     const payload = unlockPayloadSchema.safeParse(opened.payload);
-    if (!payload.success) return { outcome: 'invalid' };
-    if (Math.abs(now - payload.data.ts) > UNLOCK_REQUEST_MAX_AGE_MS) {
-      this.options.events?.onRefused?.('an old unlock request (or the phone and PC clocks differ by more than 5 minutes)');
-      return { outcome: 'invalid' };
+    if (!payload.success) {
+      // Field names and problem kinds only, never values: one of them is the passcode.
+      const problems = payload.error.issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.code}`).join(', ');
+      return this.refuse('bad_request', `it was decrypted but is not a passcode request (${problems}); the phone app may be outdated`);
+    }
+    // Old requests are refused (replays). Measured against the server's clock when it gave it.
+    const reference = serverTime ?? now;
+    const age = reference - payload.data.ts;
+    if (Math.abs(age) > UNLOCK_REQUEST_MAX_AGE_MS) {
+      return this.refuse(
+        'clock',
+        serverTime === undefined
+          ? `the phone's clock and this PC's clock are ${formatDuration(Math.abs(age))} apart (phone ${isoTime(payload.data.ts)}, ` +
+              `this PC ${isoTime(now)}; at most 5 minutes is allowed). Turn on automatic date and time on both`
+          : `its time stamp is ${formatDuration(Math.abs(age))} ${age > 0 ? 'behind' : 'ahead of'} the server's clock (request ` +
+              `${isoTime(payload.data.ts)}, server ${isoTime(serverTime)}; at most 5 minutes is allowed). An outdated phone app ` +
+              'time-stamps requests with its own clock: reload PC Remote on the phone, or turn on automatic date and time there',
+      );
     }
 
     const hash = this.record.hash;
@@ -244,7 +294,13 @@ export class PasscodeManager {
     const locked = this.state.lockedUntil;
     if (locked !== null) return { outcome: 'locked', lockedUntil: locked };
 
-    if (!(await this.hasher.verify(payload.data.pin, hash))) return this.wrongAttempt(now);
+    let correct: boolean;
+    try {
+      correct = await this.hasher.verify(payload.data.pin, hash);
+    } catch (error) {
+      return this.refuse('error', `checking the passcode against its argon2id hash failed: ${errorText(error)}`);
+    }
+    if (!correct) return this.wrongAttempt(now);
 
     this.record.attempts = 0;
     this.record.level = 0;
@@ -257,7 +313,7 @@ export class PasscodeManager {
       if (oldest !== undefined) this.tokens.delete(oldest);
     }
     this.tokens.set(sha256(token), { userId: origin.userId, sessionId: origin.sessionId, expiresAt: now + ttl });
-    await this.persist();
+    await this.persistAfterAttempt();
     return { outcome: 'ok', sealed: await sealUnlockReply(opened.channel, { token, expiresIn: ttl }) };
   }
 
@@ -270,13 +326,13 @@ export class PasscodeManager {
       this.record.level += 1;
       this.record.attempts = 0;
       this.tokens.clear();
-      await this.persist();
+      await this.persistAfterAttempt();
       this.armLockTimer();
       this.options.events?.onLocked?.(lockedUntil);
       this.options.events?.onStateChange?.();
       return { outcome: 'locked', lockedUntil };
     }
-    await this.persist();
+    await this.persistAfterAttempt();
     const attemptsLeft = PASSCODE_MAX_ATTEMPTS - this.record.attempts;
     this.options.events?.onFailedAttempt?.(attemptsLeft);
     return { outcome: 'wrong', attemptsLeft };
@@ -327,4 +383,36 @@ export class PasscodeManager {
     this.record.tokens = [...this.tokens].map(([hash, entry]) => ({ hash, ...entry }));
     await this.options.store.save(structuredClone(this.record));
   }
+
+  /**
+   * After an unlock attempt the answer stands even if saving fails: the counters and tokens are
+   * in memory already, and the save is only so that they survive a restart.
+   */
+  private async persistAfterAttempt(): Promise<void> {
+    try {
+      await this.persist();
+    } catch (error) {
+      this.options.events?.onSaveFailed?.(error);
+    }
+  }
+}
+
+function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message || error.name : String(error);
+  return text.length > 200 ? `${text.slice(0, 197)}...` : text;
+}
+
+/** e.g. "13 h 30 min" or "6 min 5 s". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const parts = [days ? `${days} d` : '', hours ? `${hours} h` : '', minutes ? `${minutes} min` : '', !days && !hours ? `${seconds % 60} s` : ''];
+  return parts.filter(Boolean).join(' ') || '0 s';
+}
+
+function isoTime(ms: number): string {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? `${ms} (not a valid time)` : date.toISOString();
 }

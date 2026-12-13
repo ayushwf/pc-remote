@@ -80,6 +80,7 @@ export function handleAgentSocket(socket: WebSocket, ctx: AppContext, log: Fasti
         paired: device.pairedAt !== null,
         heartbeatIntervalMs: config.heartbeatIntervalMs,
         protocol: PROTOCOL_VERSION,
+        serverTime: clock.now().getTime(),
       }),
     );
     log.info({ deviceId: device.id, protocol }, 'agent connected');

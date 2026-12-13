@@ -9,7 +9,7 @@ import {
   type UnlockRequest,
 } from '@pc-remote/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MemoryPasscodeStore, PasscodeManager } from '../src/core/passcode.ts';
+import { MemoryPasscodeStore, PasscodeManager, type PasscodeRecord } from '../src/core/passcode.ts';
 import { hashPasscode, verifyPasscode } from '../src/core/passcodeHash.ts';
 
 const CHEAP = { m: 256, t: 1, p: 1 };
@@ -46,7 +46,14 @@ async function unlockWith(manager: PasscodeManager, pin: string, origin: Request
 
 afterEach(() => {
   clock = Date.parse('2026-12-12T12:00:00Z');
+  vi.restoreAllMocks();
 });
+
+/** What the manager saved (its private key included), read back from its store. */
+function store(manager: PasscodeManager): PasscodeRecord {
+  const record = (manager as unknown as { record: PasscodeRecord }).record;
+  return structuredClone(record);
+}
 
 describe('argon2id storage', () => {
   it('stores only a salted argon2id hash, never the passcode', async () => {
@@ -164,6 +171,98 @@ describe('unlocking', () => {
     expect((await manager.unlock(stale.request, ALICE, DEVICE)).outcome).toBe('invalid');
     const tampered: UnlockRequest = { ...once.request, ct: `${once.request.ct.slice(0, -2)}AA` };
     expect((await manager.unlock(tampered, ALICE, DEVICE)).outcome).toBe('invalid');
+  });
+
+  it('says precisely why a request was refused, without the passcode or any key', async () => {
+    const { manager, events } = setup();
+    await manager.init();
+    await manager.set('482915');
+    const other = setup().manager;
+    await other.init();
+    const refusal = async (sealed: UnlockRequest) => {
+      events.onRefused.mockClear();
+      const answer = await manager.unlock(sealed, ALICE, DEVICE);
+      expect(answer.outcome).toBe('invalid');
+      expect(events.onRefused).toHaveBeenCalledTimes(1);
+      const [detail, reason] = events.onRefused.mock.calls[0] as [string, string];
+      expect(answer.reason).toBe(reason);
+      for (const secret of ['482915', manager.publicKey ?? '', store(manager).keys?.privateKey ?? '']) expect(detail).not.toContain(secret);
+      return { reason, detail };
+    };
+
+    const otherKey = await refusal((await request(other, '482915')).request);
+    expect(otherKey.reason).toBe('key_mismatch');
+    expect(otherKey.detail).toContain('AES-GCM authentication failed');
+    expect(otherKey.detail).toContain(`device id ${DEVICE}`);
+    expect(otherKey.detail).toMatch(/security code [0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}/);
+    expect((await refusal((await request(manager, '482915', { device: 'device-b' })).request)).reason).toBe('key_mismatch');
+
+    const once = (await request(manager, '482915')).request;
+    expect((await manager.unlock(once, ALICE, DEVICE)).outcome).toBe('ok');
+    expect(await refusal(once)).toMatchObject({ reason: 'replay' });
+
+    const behind = await refusal((await request(manager, '482915', { ts: clock - (13 * 3600 + 30 * 60) * 1000 })).request);
+    expect(behind.reason).toBe('clock');
+    expect(behind.detail).toContain('13 h 30 min apart');
+    expect(behind.detail).toContain('phone 2026-12-11T22:30:00.000Z, this PC 2026-12-12T12:00:00.000Z');
+
+    const key = manager.publicKey ?? '';
+    const notAPasscode = await refusal((await sealUnlockRequest(key, DEVICE, { pin: '48-2915', ts: clock })).request);
+    expect(notAPasscode).toMatchObject({ reason: 'bad_request' });
+    expect(notAPasscode.detail).toContain('pin: invalid_format');
+    expect((await refusal((await sealUnlockRequest(key, DEVICE, { pin: '482915' })).request)).detail).toContain('ts: invalid_type');
+
+    // Not a point on P-256: the phone's one-time key is refused before any decryption.
+    const badPoint = { ...once, epk: `B${'A'.repeat(86)}` };
+    expect((await refusal(badPoint)).reason).toBe('bad_request');
+  });
+
+  it("checks a request's age against the server's clock when the server gives it", async () => {
+    const { manager, events } = setup();
+    await manager.init();
+    await manager.set('482915');
+    // This PC's clock is 13 h 30 min behind; the phone time-stamps by the server's clock.
+    const serverTime = clock + (13 * 60 + 30) * 60_000;
+    const fresh = await request(manager, '482915', { ts: serverTime - 2_000 });
+    expect((await manager.unlock(fresh.request, ALICE, DEVICE, serverTime)).outcome).toBe('ok');
+    const old = await request(manager, '482915', { ts: serverTime - 6 * 60_000 });
+    expect(await manager.unlock(old.request, ALICE, DEVICE, serverTime)).toMatchObject({ outcome: 'invalid', reason: 'clock' });
+    expect(events.onRefused).toHaveBeenLastCalledWith(expect.stringContaining("6 min 0 s behind the server's clock"), 'clock');
+    // Without the server's time (an older server), this PC's own clock is the reference.
+    const byPhoneClock = await request(manager, '482915', { ts: clock + 60_000 });
+    expect((await manager.unlock(byPhoneClock.request, ALICE, DEVICE)).outcome).toBe('ok');
+  });
+
+  it('answers an attempt even when its state cannot be saved, and reports the failure', async () => {
+    const store = new MemoryPasscodeStore();
+    const { manager, events } = setup(store);
+    const onSaveFailed = vi.fn();
+    const failing = new PasscodeManager({ store, now, argon2: CHEAP, events: { ...events, onSaveFailed } });
+    await manager.init();
+    await manager.set('482915');
+    await failing.init();
+    vi.spyOn(store, 'save').mockRejectedValue(Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }));
+    expect((await unlockWith(failing, '111111')).answer).toMatchObject({ outcome: 'wrong', attemptsLeft: 4 });
+    const { answer, grant } = await unlockWith(failing, '482915');
+    expect(answer.outcome).toBe('ok');
+    expect(failing.gate({ ...ALICE, token: grant?.token ?? '' }).ok).toBe(true);
+    expect(onSaveFailed).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses (as an error on the PC) when the hash cannot be checked', async () => {
+    const { manager, events } = setup();
+    await manager.init();
+    await manager.set('482915');
+    const broken = new PasscodeManager({
+      store: new MemoryPasscodeStore(store(manager)),
+      now,
+      events,
+      hasher: { hash: () => Promise.reject(new Error('no hashing')), verify: () => Promise.reject(new Error('the worker crashed')) },
+    });
+    await broken.init();
+    const { answer } = await unlockWith(broken, '482915');
+    expect(answer).toMatchObject({ outcome: 'invalid', reason: 'error' });
+    expect(events.onRefused).toHaveBeenCalledWith(expect.stringContaining('the worker crashed'), 'error');
   });
 
   it('says when no passcode is set yet', async () => {

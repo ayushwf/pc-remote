@@ -18,11 +18,8 @@
  *   E2E_SERVER=bundle                run the built bundle (node dist/index.js) instead of the sources
  *   E2E_DATABASE_URL=postgresql://…  use this (empty) database instead of a temporary SQLite file
  */
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,10 +58,24 @@ import { MemoryPasscodeStore } from '../agent/src/core/passcode.ts';
 import { MemoryStateStore } from '../agent/src/core/stateStore.ts';
 import { createLogger, type LogEntry } from '../agent/src/core/logger.ts';
 import type { AgentUi, ProcessRunner, ScreenCapture } from '../agent/src/core/types.ts';
+import {
+  assert,
+  assertEqual,
+  check,
+  CheckFailed,
+  freePort,
+  log,
+  migrate,
+  must,
+  results,
+  ROOT,
+  section,
+  type ServerHandle,
+  startServer,
+  stopServer,
+  waitForHealth,
+} from './support.ts';
 
-const ROOT = path.resolve(import.meta.dirname, '..');
-const SERVER_DIR = process.env.E2E_SERVER_DIR ? path.resolve(process.env.E2E_SERVER_DIR) : path.join(ROOT, 'server');
-const SERVER_ARGS = process.env.E2E_SERVER === 'bundle' ? ['dist/index.js'] : ['--import', 'tsx', 'src/index.ts'];
 const WEB_ORIGIN = 'http://localhost:5173';
 const COMMAND_TTL_SECONDS = 5;
 const PASSWORD = 'e2e password 123';
@@ -72,85 +83,7 @@ const PLATFORM: Platform = process.platform === 'win32' || process.platform === 
 /** Programs that change power/session state. The e2e runner must never be asked to start any of them. */
 const POWER_PROGRAMS = /shutdown|LockWorkStation|SetSuspendState|logoff|systemctl|loginctl|pmset|osascript|xdg-open|FileProtocolHandler|dm-tool|screensaver/i;
 
-// ----- tiny check framework -------------------------------------------------------------
-
-interface CheckResult {
-  name: string;
-  ok: boolean;
-  detail?: string;
-}
-const results: CheckResult[] = [];
-
-function log(line = ''): void {
-  process.stdout.write(`${line}\n`);
-}
-
-function section(title: string): void {
-  log(`\n${title}`);
-}
-
-class CheckFailed extends Error {}
-
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new CheckFailed(message);
-}
-
-function assertEqual<T>(actual: T, expected: T, label: string): void {
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    throw new CheckFailed(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-  }
-}
-
-/** Runs one check; failures are recorded and the run continues. */
-async function check(name: string, fn: () => Promise<string | undefined | void> | string | undefined | void): Promise<boolean> {
-  try {
-    const detail = (await fn()) ?? undefined;
-    results.push({ name, ok: true, ...(detail ? { detail } : {}) });
-    log(`  [ok]   ${name}${detail ? `  (${detail})` : ''}`);
-    return true;
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    results.push({ name, ok: false, detail });
-    log(`  [FAIL] ${name}\n         ${detail}`);
-    return false;
-  }
-}
-
-/** A prerequisite: if it fails, the remaining checks cannot run. */
-async function must<T>(name: string, fn: () => Promise<T>): Promise<T> {
-  try {
-    const value = await fn();
-    results.push({ name, ok: true });
-    log(`  [ok]   ${name}`);
-    return value;
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    results.push({ name, ok: false, detail });
-    log(`  [FAIL] ${name}\n         ${detail}`);
-    throw new Error(`Cannot continue: ${name} failed`, { cause: err });
-  }
-}
-
-// ----- server -----------------------------------------------------------------------------
-
-async function freePort(): Promise<number> {
-  const probe = net.createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address() as net.AddressInfo;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
-}
-
-function migrate(databaseUrl: string): void {
-  const require = createRequire(path.join(SERVER_DIR, 'package.json'));
-  const prismaCli = path.join(path.dirname(require.resolve('prisma/package.json')), 'build', 'index.js');
-  execFileSync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
-    cwd: SERVER_DIR,
-    env: { ...process.env, DATABASE_URL: databaseUrl, CHECKPOINT_DISABLE: '1' },
-    stdio: 'pipe',
-  });
-}
+// ----- database (read-only checks) ------------------------------------------------------
 
 type Row = Record<string, unknown>;
 interface PgClient {
@@ -181,50 +114,6 @@ async function queryDatabase(databaseUrl: string, queries: string[]): Promise<Ro
   } finally {
     await client.end();
   }
-}
-
-interface ServerHandle {
-  child: ChildProcess;
-  output: string[];
-}
-
-function startServer(env: Record<string, string>): ServerHandle {
-  const output: string[] = [];
-  const child = spawn(process.execPath, SERVER_ARGS, {
-    cwd: SERVER_DIR,
-    env: { ...process.env, ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-  const collect = (chunk: Buffer) => {
-    output.push(...chunk.toString('utf8').split(/\r?\n/).filter(Boolean));
-    if (output.length > 50_000) output.splice(0, output.length - 50_000);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  return { child, output };
-}
-
-async function waitForHealth(baseUrl: string, server: ServerHandle): Promise<void> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (server.child.exitCode !== null) throw new Error(`The server exited with code ${server.child.exitCode}`);
-    try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // not listening yet
-    }
-    await delay(250);
-  }
-  throw new Error('The server did not become healthy within 60 s');
-}
-
-async function stopServer(server: ServerHandle): Promise<void> {
-  if (server.child.exitCode !== null) return;
-  const exited = once(server.child, 'exit');
-  server.child.kill();
-  await Promise.race([exited, delay(5000)]);
 }
 
 // ----- phone (REST + live socket) ----------------------------------------------------------
@@ -443,7 +332,7 @@ function createAgent(pc: SimulatedPc, serverUrl: string): AgentService {
   };
   return new AgentService({
     platform: PLATFORM,
-    agentVersion: '2.0.1-e2e',
+    agentVersion: '2.0.2-e2e',
     dryRun: true,
     dryRunNote: 'End-to-end test',
     serverUrl,

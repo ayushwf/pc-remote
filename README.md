@@ -230,6 +230,16 @@ npm test            # unit and component tests of every package, then the end-to
   the audit log (108 checks). Its process runner refuses to start any program, so nothing runs on
   the test machine.
 
+* **Unlock in a real browser** (`npm run test:browser-unlock`): the production build of the phone
+  app in a real Chromium (Playwright, phone-sized) signs in, pairs and unlocks a PC: the web app's
+  own code seals the passcode, the real server relays it, and the PC app's own service (its
+  OS-encrypted passcode file and argon2id worker, built exactly as in the app) opens it in a real
+  Electron main process. The PC's clock runs 13 h 30 min behind and a second phone's 3 h 17 min
+  ahead, because real devices rarely agree on the time. It also checks a wrong passcode, a dry-run
+  command, an unlock after a reload, the PC's log, and that the passcode is in no log. The Windows
+  workflows run it on every installer build (`npx playwright install chromium` first); locally,
+  `-- --node --browser msedge` runs the PC side in plain Node with the installed Edge.
+
 The end-to-end test can also run against a production-style server and PostgreSQL:
 `E2E_SERVER=bundle` runs `server/dist/index.js` (after `npm run build -w @pc-remote/server`),
 `E2E_SERVER_DIR=<folder>` runs a server from another folder, and `E2E_DATABASE_URL=postgresql://…`
@@ -355,7 +365,7 @@ $env:PCREMOTE_SERVER_URL = "https://remote.example.com"
 npm run agent:dist:win
 ```
 
-The installer is written to **`agent/release/PC-Remote-Setup-2.0.1.exe`**. `PCREMOTE_SERVER_URL`
+The installer is written to **`agent/release/PC-Remote-Setup-2.0.2.exe`**. `PCREMOTE_SERVER_URL`
 becomes the default server address in the app, and users can still change it there. Without it,
 the build defaults to `http://localhost:8080` and prints a warning.
 
@@ -393,7 +403,7 @@ the build defaults to `http://localhost:8080` and prints a warning.
    migration runs automatically on start and only adds columns and a table: accounts, paired PCs
    and the command history stay as they are.
 2. **Phones** pick up the new app by themselves (it is a PWA): reopen it, or pull to refresh.
-3. **PCs:** run `PC-Remote-Setup-2.0.1.exe` (or newer) over the old version. The PC stays signed in and
+3. **PCs:** run `PC-Remote-Setup-2.0.2.exe` (or newer) over the old version. The PC stays signed in and
    paired. PC Remote then suggests a passcode (recommended); until you set one, the PC keeps
    working as before. PCs that are not updated yet keep working with the 1.x features, and the
    phone shows "needs the newest PC Remote" for the new ones.
@@ -483,7 +493,7 @@ Docker Compose itself reads three values from `.env` (see
 |---|---|---|
 | `PCREMOTE_SERVER_URL` | build time (`agent:dist:*`) | Default server address in the installer. In development it is also read at start. |
 | `DRY_RUN` | run time | `true` forces dry run in an installed (production) build. Development builds are always dry run. |
-| `PCREMOTE_LOG_LEVEL` | run time | `debug` for more detail. Logs are in the app's data folder (`%APPDATA%\PC Remote\logs` on Windows; **Open logs** in the app). |
+| `PCREMOTE_LOG_LEVEL` | run time | `debug` for more detail. The log is `%APPDATA%\PC Remote\logs\agent.log` on Windows (`C:\Users\<you>\AppData\Roaming\PC Remote\logs\agent.log`; development builds use `PC Remote (dev)`), and **Open logs** in the app shows it. It records each unlock attempt and, for a refused one, exactly why, never the passcode or a key. |
 
 ### Phone app
 
@@ -524,6 +534,12 @@ Docker Compose itself reads three values from `.env` (see
   and 24 hours, enforced on the PC with a notification each time. Changing or resetting it is only
   possible in the PC app, and revokes every unlock. The phone remembers each PC's key and warns if
   it changes; both screens show the same security code to compare.
+* **Unlocking does not depend on the devices' clocks (2.0.2):** an unlock request is refused if it
+  is more than 5 minutes old (replay protection). Its age is measured with the server's clock: the
+  phone time-stamps the request by the server's clock (from the `Date` header of the server's
+  answers) and the server tells the PC its time when it relays the request, so a phone or PC whose
+  clock or time zone is wrong can still unlock. The PC also uses the server's clock for command
+  expiry and for lockout times shown on the phone, and its log says when its own clock is off.
 * **Passcode hashing in the PC app:** Electron's Node is built on BoringSSL, whose built-in argon2
   throws "not supported", so the app uses the audited pure-JavaScript argon2id from
   `@noble/hashes` (same parameters and output, so hashes stay valid either way) in a worker

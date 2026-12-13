@@ -1,9 +1,10 @@
 /** The agent's persisted state (schedule, keep-awake, unsent activity) as a JSON file. */
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type AgentStateStore, EMPTY_STATE, type PersistedAgentState, persistedStateSchema } from '../core/stateStore.ts';
 import type { Logger } from '../core/types.ts';
+import { replaceFile } from './replaceFile.ts';
 
 export class FileStateStore implements AgentStateStore {
   /** Writes run one after another, so an older state can never overwrite a newer one. */
@@ -32,7 +33,7 @@ export class FileStateStore implements AgentStateStore {
         await mkdir(path.dirname(this.file), { recursive: true });
         const tmp = `${this.file}.tmp`;
         await writeFile(tmp, data, 'utf8');
-        await rename(tmp, this.file);
+        await replaceFile(tmp, this.file);
       })
       .catch((err: unknown) => this.logger.warn(`Could not save the PC state: ${err instanceof Error ? err.message : String(err)}`));
     return this.queue;

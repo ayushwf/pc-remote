@@ -23,7 +23,9 @@ import {
   setupPairedDevice,
   signup,
   TestAgent,
+  TestPhone,
   type TestServer,
+  WEB_ORIGIN,
 } from './helpers.ts';
 
 const FEATURES = ['media', 'apps', 'schedule', 'activity', 'passcode'];
@@ -68,6 +70,8 @@ describe('unlock relay', () => {
     expect(relayed.origin.userId).toBe(setup.user.userId);
     expect(relayed.origin.sessionId).toMatch(/.+/);
     expect(relayed.request).toEqual(request);
+    // With the server's clock, which the PC checks the request's age against.
+    expect(Math.abs((relayed.serverTime ?? 0) - Date.now())).toBeLessThan(5_000);
 
     // The PC opens it (only it can) and answers.
     const { payload, channel } = await openUnlockRequest(keys, setup.deviceId, relayed.request);
@@ -114,7 +118,18 @@ describe('unlock relay', () => {
     expect(locked.statusCode).toBe(423);
     expect(locked.json()).toMatchObject({ error: { code: 'passcode_locked', details: { lockedUntil: new Date(until).toISOString() } } });
     expect((await ask({ outcome: 'not_set' })).json()).toMatchObject({ error: { code: 'passcode_not_set' } });
-    expect((await ask({ outcome: 'invalid' })).statusCode).toBe(400);
+    // An older PC gives no reason; a newer one says why it could not read the request.
+    const unexplained = await ask({ outcome: 'invalid' });
+    expect(unexplained.statusCode).toBe(400);
+    expect(unexplained.json()).toEqual({ error: { code: 'bad_request', message: 'The PC could not read the request. Reload the page and try again.' } });
+    const clock = await ask({ outcome: 'invalid', reason: 'clock' });
+    expect(clock.json()).toMatchObject({ error: { code: 'bad_request', details: { reason: 'clock' } } });
+    expect(clock.json<{ error: { message: string } }>().error.message).toContain('clocks are more than 5 minutes apart');
+    expect((await ask({ outcome: 'invalid', reason: 'key_mismatch' })).json()).toMatchObject({ error: { details: { reason: 'key_mismatch' } } });
+    // A reason this server does not know (a newer PC) is dropped, not refused.
+    expect((await ask({ outcome: 'invalid', reason: 'from_the_future' })).json()).toEqual(unexplained.json());
+    const audit = await server.app.ctx.db.auditLog.findMany({ where: { action: 'device.unlock_failed' } });
+    expect(audit.some((entry) => entry.detail?.includes('"reason":"clock"'))).toBe(true);
     await agent.close();
   });
 
@@ -227,5 +242,24 @@ describe('commands for a PC with a passcode', () => {
     expect(device?.unlockKey).toBe(keys.publicKey);
     // Offline but known to have a passcode: still refused without a token.
     expect((await send({ type: 'lock' })).statusCode).toBe(403);
+  });
+
+  it("tells a PC the server's time, and the phone app too (uncached API answers with a readable Date)", async () => {
+    const agent = await TestAgent.open(server.wsBase, setup.deviceToken, { protocol: 2, features: FEATURES });
+    const authOk = await agent.next('auth_ok');
+    expect(Math.abs((authOk.serverTime ?? 0) - Date.now())).toBeLessThan(5_000);
+    await agent.close();
+    const res = await server.app.inject({ method: 'GET', url: '/api/devices', headers: { ...bearer(setup.user.accessToken), origin: WEB_ORIGIN } });
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(String(res.headers['access-control-expose-headers']).toLowerCase()).toContain('date');
+    expect(Math.abs(Date.parse(String(res.headers.date)) - Date.now())).toBeLessThan(5_000);
+  });
+
+  it("gives a phone that (re)connects the PC's current key in its first status", async () => {
+    const agent = await passcodeAgent();
+    const phone = await TestPhone.connect(server.wsBase, setup.user.accessToken);
+    const status = await phone.next('device_status');
+    expect(status).toMatchObject({ deviceId: setup.deviceId, unlockKey: keys.publicKey, passcode: { set: true, required: true }, tabsSharing: false });
+    await Promise.all([agent.close(), phone.close()]);
   });
 });

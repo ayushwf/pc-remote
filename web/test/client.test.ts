@@ -3,6 +3,22 @@ import { ApiClient, ApiError } from '../src/api/client.ts';
 import { FakeBackend, json, TEST_PASSWORD, TEST_USER } from './helpers.tsx';
 
 describe('ApiClient', () => {
+  it("learns the server's clock from the Date header of its answers", async () => {
+    const backend = new FakeBackend().signedIn();
+    // This phone's clock is 3 h 17 min behind the server's.
+    const skew = (3 * 60 + 17) * 60_000;
+    backend.overrides.set('GET /api/devices', () => {
+      const response = json(200, { devices: [] });
+      response.headers.set('date', new Date(Date.now() + skew).toUTCString());
+      return response;
+    });
+    const api = new ApiClient('', backend.fetch);
+    await api.restoreSession();
+    expect(Math.abs(api.serverNow() - Date.now())).toBeLessThan(2_000);
+    await api.listDevices();
+    expect(Math.abs(api.serverNow() - (Date.now() + skew))).toBeLessThan(2_000);
+  });
+
   it('shares one refresh between concurrent requests', async () => {
     const backend = new FakeBackend().signedIn();
     const api = new ApiClient('', backend.fetch);

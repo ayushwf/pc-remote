@@ -10,7 +10,15 @@ import { commandDtoSchema, deviceDtoSchema, devicePasscodeSchema } from './api.t
 import { agentCommandResultSchema, commandTypeSchema, systemStatsSchema } from './commands.ts';
 import { ERROR_MESSAGE_MAX_LENGTH } from './constants.ts';
 import { activityEventSchema, featureListSchema, nowPlayingSchema, scheduledStateSchema } from './features.ts';
-import { passcodeStateSchema, sealedSchema, UNLOCK_OUTCOMES, unlockKeySchema, unlockRequestSchema, unlockTokenSchema } from './passcode.ts';
+import {
+  passcodeStateSchema,
+  sealedSchema,
+  UNLOCK_INVALID_REASONS,
+  UNLOCK_OUTCOMES,
+  unlockKeySchema,
+  unlockRequestSchema,
+  unlockTokenSchema,
+} from './passcode.ts';
 
 /**
  * Protocol version. 1 = the original release; 2 adds PC features, live media, the activity
@@ -70,6 +78,8 @@ export const agentUnlockResultMessageSchema = z.object({
   type: z.literal('unlock_result'),
   requestId: z.string().min(1).max(64),
   outcome: z.enum(UNLOCK_OUTCOMES),
+  /** With 'invalid': why (2.0.2+). An unknown reason from a newer PC is dropped, not refused. */
+  reason: z.enum(UNLOCK_INVALID_REASONS).optional().catch(undefined),
   sealed: sealedSchema.optional(),
   attemptsLeft: z.number().int().nonnegative().optional(),
   lockedUntil: z.number().int().nonnegative().optional(),
@@ -119,6 +129,8 @@ export const serverToAgentMessageSchema = z.discriminatedUnion('type', [
     heartbeatIntervalMs: z.number().int().positive(),
     /** v2 servers say which protocol they speak; v1 servers leave it out. */
     protocol: z.number().int().positive().optional(),
+    /** 2.0.2+: the server's clock (epoch ms), so a PC whose own clock is wrong can correct for it. */
+    serverTime: z.number().int().nonnegative().optional(),
   }),
   z.object({
     type: z.literal('command'),
@@ -139,6 +151,12 @@ export const serverToAgentMessageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(64),
     origin: requestOriginSchema,
     request: unlockRequestSchema,
+    /**
+     * 2.0.2+: the server's clock (epoch ms) when it relayed the request. Phones time-stamp
+     * requests with the server's clock too, so the age check holds however wrong the phone's
+     * or the PC's own clock is.
+     */
+    serverTime: z.number().int().nonnegative().optional(),
   }),
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
